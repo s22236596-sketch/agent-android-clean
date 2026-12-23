@@ -90,7 +90,8 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
     val connectedMcp = remember(mcpStates, mcpServers) {
         mcpServers.count { it.enabled && mcpStates[it.id]?.phase == McpStatus.CONNECTED }
     }
-    val hasInstalledModel = remember(version, app.selectedModel) { app.models.installed().isNotEmpty() }
+    val installedModels by app.models.installedFlow.collectAsState()
+    val hasInstalledModel = installedModels.isNotEmpty()
     val otherRunningChat = activeChats.firstOrNull { it != chatId }
 
     // Follow the answer only while the user is already at the bottom.
@@ -109,7 +110,7 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
             title = "AGENT",
             subtitle = {
                 val label = when {
-                    llm.loading -> "Loading ${llm.model?.substringBefore('.') ?: "model"}…"
+                    llm.loading -> llm.phase ?: "Loading ${llm.model?.substringBefore('.') ?: "model"}…"
                     activeChats.isNotEmpty() && livePhase != null -> livePhase!!
                     llm.model != null -> "${llm.model!!.substringBeforeLast('.').take(22)} • ${llm.backend} • ${llm.maxTokens / 1024}K"
                     hasInstalledModel -> "Model ready (tap send)"
@@ -218,33 +219,35 @@ private fun MenuCardItem(
     badgeColor: Color = AccentGreen,
     onClick: () -> Unit,
 ) {
-    DropdownMenuItem(
-        text = {
-            Row(
-                Modifier.widthIn(min = 210.dp).padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Surface(
+        color = CardColor,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Line),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(36.dp).background(tint.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier.size(34.dp).background(tint.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF0F0F3))
-                    Text(subtitle, fontSize = 11.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (badge != null) {
-                    Surface(color = badgeColor.copy(alpha = 0.18f), shape = RoundedCornerShape(999.dp)) {
-                        Text(badge, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = badgeColor, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                    }
+                Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF0F0F3))
+                Text(subtitle, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (badge != null) {
+                Surface(color = badgeColor.copy(alpha = 0.18f), shape = RoundedCornerShape(999.dp)) {
+                    Text(badge, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = badgeColor, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
                 }
             }
-        },
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-    )
+            Icon(Icons.Default.ChevronRight, null, tint = Dim, modifier = Modifier.size(18.dp))
+        }
+    }
 }
 
 
@@ -263,8 +266,12 @@ fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit,
     Column(Modifier.fillMaxSize()) {
         TopBar("Menu", back, subtitle = { Text("AGENT navigation", fontSize = 11.sp, color = Dim) })
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MenuCardItem(
                 icon = Icons.Default.AddComment,
@@ -291,7 +298,7 @@ fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit,
                 badgeColor = AccentGreen,
                 onClick = { go(Screen.PLUGINS) },
             )
-            HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = Line.copy(alpha = 0.7f))
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Line.copy(alpha = 0.7f))
             MenuCardItem(
                 icon = Icons.Default.Settings,
                 tint = Color(0xFFD0D0DA),
@@ -947,7 +954,7 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
         val note = when (m.status) {
             Status.QUEUED -> "Queue mein hai…"
             Status.STREAMING -> when {
-                llm.loading -> "Model load ho raha hai…"
+                llm.loading -> llm.phase ?: "Model load ho raha hai…"
                 meta.optBoolean("thinking") -> "Soch raha hai…"
                 tools.any { it.optString("state") == "running" } -> null
                 phase != null && m.text.isEmpty() -> phase

@@ -4,8 +4,15 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
@@ -37,12 +44,27 @@ val CATALOG = listOf(
 )
 
 class Models(private val context: Context) {
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val dir: File = File(context.getExternalFilesDir(null), "models").apply { mkdirs() }
     private val dm = context.getSystemService(DownloadManager::class.java)
     private val prefs = context.getSharedPreferences("models", Context.MODE_PRIVATE)
-    val importProgress = MutableStateFlow<ImportProgress?>(null)
 
-    fun installed(): List<File> = dir.listFiles { f -> f.name.endsWith(".litertlm") }?.sortedBy { it.name }.orEmpty()
+    val importProgress = MutableStateFlow<ImportProgress?>(null)
+    val installedFlow = MutableStateFlow<List<File>>(emptyList())
+    @Volatile private var importJob: Job? = null
+
+    init {
+        ioScope.launch { refreshInstalled() }
+    }
+
+    fun installed(): List<File> =
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".litertlm") }?.sortedBy { it.name }.orEmpty()
+
+    suspend fun refreshInstalled(): List<File> = withContext(Dispatchers.IO) {
+        val list = installed()
+        installedFlow.value = list
+        list
+    }
 
     fun isImported(file: File): Boolean = prefs.getStringSet("imported", emptySet()).orEmpty().contains(file.name)
 
@@ -55,8 +77,11 @@ class Models(private val context: Context) {
     fun delete(file: File): Boolean {
         val ok = runCatching { file.delete() }.getOrDefault(false)
         if (ok) markImported(file.name, false)
+        installedFlow.value = installed()
         return ok
     }
+
+    suspend fun deleteAsync(file: File): Boolean = withContext(Dispatchers.IO) { delete(file) }
 
     fun download(spec: ModelSpec) {
         if (progress(spec) != null) return
@@ -126,9 +151,11 @@ class Models(private val context: Context) {
         val expected = (0 until tree.length()).map { tree.getJSONObject(it) }
             .first { it.getString("path") == spec.file }.getJSONObject("lfs").getString("oid")
         val digest = MessageDigest.getInstance("SHA-256")
+        val ctx = currentCoroutineContext()
         part.inputStream().use { input ->
             val buffer = ByteArray(1 shl 20)
             while (true) {
+                ctx.ensureActive()
                 val n = input.read(buffer)
                 if (n < 0) break
                 digest.update(buffer, 0, n)
@@ -144,7 +171,30 @@ class Models(private val context: Context) {
         check(part.renameTo(target)) { "Rename failed" }
         markImported(spec.file, false)
         prefs.edit().remove(spec.file).apply()
+        refreshInstalled()
         "Model verified & ready"
+    }
+
+    /** Starts an app-scoped background import so navigating away does not abort copying a large file. */
+    fun importInBackground(uri: Uri, onComplete: (Result<String>) -> Unit = {}) {
+        if (importJob?.isActive == true) {
+            onComplete(Result.failure(IllegalStateException("Ek file pehle se import ho rahi hai.")))
+            return
+        }
+        importJob = ioScope.launch {
+            val result = try {
+                Result.success(import(uri))
+            } catch (_: CancellationException) {
+                Result.failure(IllegalStateException("Import cancel ho gaya"))
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            onComplete(result)
+        }
+    }
+
+    fun cancelImport() {
+        importJob?.cancel()
     }
 
     suspend fun import(uri: Uri): String = withContext(Dispatchers.IO) {
@@ -162,9 +212,18 @@ class Models(private val context: Context) {
         val finalName = if (safe.endsWith(".litertlm")) safe else safe.dropLast(9) + ".litertlm"
         val part = File(dir, "$finalName.part")
         val target = File(dir, finalName)
+        if (total > 0) {
+            val usable = dir.usableSpace
+            val needed = total + 100_000_000L
+            check(usable >= needed) {
+                "Storage kam hai (${usable / 1_000_000} MB free, kam se kam ${needed / 1_000_000} MB chahiye)"
+            }
+        }
+        val ctx = currentCoroutineContext()
         importProgress.value = ImportProgress(finalName, 0, total)
         try {
             val stream = checkNotNull(resolver.openInputStream(uri)) { "File open nahi ho rahi" }
+            var copied = 0L
             stream.use { input ->
                 val header = ByteArray(8)
                 var headerBytes = 0
@@ -183,29 +242,36 @@ class Models(private val context: Context) {
                 require(headerBytes == header.size && String(header, Charsets.US_ASCII) == "LITERTLM") {
                     "Ye valid LiteRT-LM model nahi hai"
                 }
-                var copied = 8L
+                copied = headerBytes.toLong()
                 var lastEmit = 0L
-                part.outputStream().use { out ->
+                part.outputStream().buffered(1 shl 20).use { out ->
                     out.write(header)
                     val buffer = ByteArray(1 shl 20)
                     while (true) {
+                        ctx.ensureActive()
                         val n = input.read(buffer)
                         if (n < 0) break
                         out.write(buffer, 0, n)
                         copied += n
                         val now = System.currentTimeMillis()
-                        if (now - lastEmit > 120) {
+                        if (now - lastEmit > 250) {
                             lastEmit = now
                             importProgress.value = ImportProgress(finalName, copied, total)
                         }
                     }
+                    out.flush()
                 }
             }
+            ctx.ensureActive()
+            check(copied > 1024L) { "Imported file adhoori ya khaali hai" }
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) {
                 part.copyTo(target, overwrite = true)
             }
             markImported(finalName, true)
+            refreshInstalled()
+        } catch (e: CancellationException) {
+            throw e
         } finally {
             part.delete()
             importProgress.value = null

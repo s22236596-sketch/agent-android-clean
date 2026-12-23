@@ -30,7 +30,10 @@ class SmokeTest {
 
     private fun open(item: String) {
         compose.onNodeWithContentDescription("Menu").performClick()
-        // The menu is rendered in the app's Compose window, independent of the IME popup.
+        // Wait for the menu screen transition and IME dismissal to settle.
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(item, substring = false).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.waitForIdle()
         compose.onNodeWithText(item, substring = false).assertIsDisplayed()
         compose.onNodeWithText(item, substring = false).performClick()

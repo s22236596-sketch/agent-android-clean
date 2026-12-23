@@ -596,7 +596,7 @@ fun ToolActivityCard(tools: List<JSONObject>, streaming: Boolean, animate: Boole
     }
 }
 
-/** Global animated floating notice toast banner (auto-dismisses). */
+/** Global animated notice banner that sits above content without blocking TopBar actions. */
 @Composable
 fun NoticeHost(app: AgentApp, notice: AppNotice?) {
     LaunchedEffect(notice?.id) {
@@ -605,35 +605,36 @@ fun NoticeHost(app: AgentApp, notice: AppNotice?) {
             if (app.notice.value?.id == notice.id) app.clearNotice()
         }
     }
-    Box(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp), contentAlignment = Alignment.TopCenter) {
-        AnimatedVisibility(
-            visible = notice != null,
-            enter = slideInVertically { -it } + fadeIn(tween(220)),
-            exit = slideOutVertically { -it } + fadeOut(tween(180)),
-        ) {
-            notice?.let { n ->
-                val (color, icon) = when (n.kind) {
-                    NoticeKind.SUCCESS -> AccentGreen to Icons.Default.CheckCircle
-                    NoticeKind.WARNING -> AccentAmber to Icons.Default.Warning
-                    NoticeKind.ERROR -> AccentRed to Icons.Default.Error
-                    NoticeKind.INFO -> AccentBlue to Icons.Default.Info
-                }
-                Surface(
-                    color = Color(0xFF28282E),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, color.copy(alpha = 0.5f)),
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.fillMaxWidth().clickable { app.clearNotice() },
+    AnimatedVisibility(
+        visible = notice != null,
+        enter = slideInVertically { -it } + fadeIn(tween(220)),
+        exit = slideOutVertically { -it } + fadeOut(tween(180)),
+    ) {
+        notice?.let { n ->
+            val (color, icon) = when (n.kind) {
+                NoticeKind.SUCCESS -> AccentGreen to Icons.Default.CheckCircle
+                NoticeKind.WARNING -> AccentAmber to Icons.Default.Warning
+                NoticeKind.ERROR -> AccentRed to Icons.Default.Error
+                NoticeKind.INFO -> AccentBlue to Icons.Default.Info
+            }
+            Surface(
+                color = Color(0xFF28282E),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, color.copy(alpha = 0.5f)),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .clickable { app.clearNotice() },
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
-                        Text(n.text, fontSize = 13.sp, color = Color(0xFFF0F0F3), modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Icon(Icons.Default.Close, "Dismiss", tint = Dim, modifier = Modifier.size(16.dp))
-                    }
+                    Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
+                    Text(n.text, fontSize = 13.sp, color = Color(0xFFF0F0F3), modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Default.Close, "Dismiss", tint = Dim, modifier = Modifier.size(16.dp))
                 }
             }
         }

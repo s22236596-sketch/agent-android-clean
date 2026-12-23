@@ -135,39 +135,42 @@ private fun Root(app: AgentApp) {
     val back = { screen = Screen.CHAT }
     BackHandler(screen != Screen.CHAT, back)
 
-    if (app.animationsEnabled) {
-        AnimatedContent(
-            targetState = screen,
-            transitionSpec = {
-                if (targetState == Screen.CHAT) {
-                    (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(180))) togetherWith
-                        (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(150)))
-                } else {
-                    (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180))) togetherWith
-                        (slideOutHorizontally(tween(200)) { -it / 5 } + fadeOut(tween(150)))
+    Column(Modifier.fillMaxSize()) {
+        NoticeHost(app, notice)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (app.animationsEnabled) {
+                AnimatedContent(
+                    targetState = screen,
+                    transitionSpec = {
+                        if (targetState == Screen.CHAT) {
+                            (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(150)))
+                        } else {
+                            (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(200)) { -it / 5 } + fadeOut(tween(150)))
+                        }
+                    },
+                    label = "screenTransition",
+                ) { current ->
+                    when (current) {
+                        Screen.CHAT -> ChatScreen(app, chatId, ::open) { screen = it }
+                        Screen.MENU -> AgentMenuScreen(app, ::open, { screen = it }, back)
+                        Screen.HISTORY -> History(app, chatId, ::open, back)
+                        Screen.SETTINGS -> SettingsScreen(app, chatId, ::open, back)
+                        Screen.PLUGINS -> PluginsScreen(app, chatId, ::open, back)
+                    }
                 }
-            },
-            label = "screenTransition",
-        ) { current ->
-            when (current) {
-                Screen.CHAT -> ChatScreen(app, chatId, ::open) { screen = it }
-                Screen.MENU -> AgentMenuScreen(app, ::open, { screen = it }, back)
-                Screen.HISTORY -> History(app, chatId, ::open, back)
-                Screen.SETTINGS -> SettingsScreen(app, chatId, ::open, back)
-                Screen.PLUGINS -> PluginsScreen(app, chatId, ::open, back)
+            } else {
+                when (screen) {
+                    Screen.CHAT -> ChatScreen(app, chatId, ::open) { screen = it }
+                    Screen.MENU -> AgentMenuScreen(app, ::open, { screen = it }, back)
+                    Screen.HISTORY -> History(app, chatId, ::open, back)
+                    Screen.SETTINGS -> SettingsScreen(app, chatId, ::open, back)
+                    Screen.PLUGINS -> PluginsScreen(app, chatId, ::open, back)
+                }
             }
         }
-    } else {
-        when (screen) {
-            Screen.CHAT -> ChatScreen(app, chatId, ::open) { screen = it }
-            Screen.MENU -> AgentMenuScreen(app, ::open, { screen = it }, back)
-            Screen.HISTORY -> History(app, chatId, ::open, back)
-            Screen.SETTINGS -> SettingsScreen(app, chatId, ::open, back)
-            Screen.PLUGINS -> PluginsScreen(app, chatId, ::open, back)
-        }
     }
-
-    NoticeHost(app, notice)
 
     approval?.let { request ->
         ApprovalDialogCard(request) { allow -> app.approvals.resolve(allow) }

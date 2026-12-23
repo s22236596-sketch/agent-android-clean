@@ -172,7 +172,7 @@ class Generator(private val app: AgentApp) {
         if (jobs.putIfAbsent(messageId, job) != null) return
         // A missing model fails immediately and does not need a foreground service.
         // Avoid starting a service that can be stopped before Android delivers onStartCommand.
-        if (app.models.installed().isNotEmpty()) {
+        if (app.models.installedFlow.value.isNotEmpty()) {
             runCatching { ContextCompat.startForegroundService(app, Intent(app, GenService::class.java)) }
                 .onFailure { Diag.log("foreground service", it) }
         }
@@ -252,7 +252,7 @@ class Generator(private val app: AgentApp) {
         running = messageId
         try {
             app.db.setAnswer(messageId, "", Status.STREAMING)
-            val model = app.models.installed().let { list ->
+            val model = app.models.refreshInstalled().let { list ->
                 list.firstOrNull { it.name == prefs.getString("model", null) } ?: list.firstOrNull()
             } ?: error("Koi model nahi hai. Menu → Settings se download ya import karo.")
             run.setPhase("Model load ho raha hai…")

@@ -138,6 +138,6 @@ class AgentApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // Free the model only when the app is far in the background; active generation holds a foreground service.
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && !generator.busy) llm.unload()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && !generator.busy) llm.unloadAsync()
     }
 }
