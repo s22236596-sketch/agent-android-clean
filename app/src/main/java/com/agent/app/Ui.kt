@@ -1,8 +1,13 @@
 package com.agent.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -51,12 +56,15 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -65,8 +73,14 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -95,6 +109,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -107,7 +122,9 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URI
 import kotlin.math.abs
 
@@ -459,29 +476,54 @@ fun SourcesChipBar(sources: List<JSONObject>, animate: Boolean = true) {
     }
 }
 
-private fun toolIcon(name: String): ImageVector = when {
-    name.startsWith("web_") || name == "fetch_page" -> Icons.Default.Language
-    name == "image_search" -> Icons.Default.Image
-    name == "check_download" -> Icons.Default.Download
-    name.startsWith("zip_") -> Icons.Default.FolderZip
-    name.startsWith("github_") -> Icons.Default.Code
-    name.startsWith("mcp_") -> Icons.Default.Hub
-    name == "read_file" -> Icons.Default.Description
+private fun toolIcon(name: String, kind: String = ToolRun.classifyKind(name)): ImageVector = when (kind) {
+    "shell" -> Icons.Default.Terminal
+    "file_create" -> Icons.Default.NoteAdd
+    "file_edit" -> Icons.Default.Edit
+    "file_read", "file" -> Icons.Default.Description
+    "skill" -> Icons.Default.AutoAwesome
+    "mcp" -> Icons.Default.Hub
+    "web" -> if (name == "image_search") Icons.Default.Image else if (name == "check_download") Icons.Default.Download else Icons.Default.Language
+    "build" -> Icons.Default.Build
+    "test" -> Icons.Default.Science
+    "env", "memory" -> Icons.Default.Memory
+    "github" -> Icons.Default.Code
     else -> Icons.Default.Build
 }
 
-private fun toolDisplayLabel(name: String): String = when (name) {
-    "web_search" -> "Searching web"
-    "fetch_page" -> "Reading page"
-    "image_search" -> "Finding images"
-    "check_download" -> "Checking link"
-    "read_file" -> "Reading file"
-    "zip_list" -> "Scanning ZIP"
-    "zip_search" -> "Searching ZIP"
-    "zip_read" -> "Reading ZIP file"
-    "mcp_status" -> "Checking MCP"
-    "mcp_read_resource" -> "Reading MCP resource"
-    else -> name.removePrefix("github_").replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
+private fun toolActionLabel(name: String, state: String, argsJson: String): String {
+    val running = state == "running"
+    val arg = compactArgs(argsJson)
+    val shortTarget = arg.substringAfterLast('/').take(28)
+    return when (name) {
+        "web_search" -> if (running) "Searching web…" else "Searched web"
+        "fetch_page" -> if (running) "Reading page…" else "Read page"
+        "image_search" -> if (running) "Finding images…" else "Found images"
+        "check_download" -> if (running) "Checking link…" else "Checked link"
+        "read_file", "read_workspace_file" -> if (running) "Reading ${shortTarget.ifBlank { "file" }}…" else "Read ${shortTarget.ifBlank { "file" }}"
+        "create_file", "write_file" -> if (running) "Creating \"${shortTarget.ifBlank { "file" }}\"…" else "Created \"${shortTarget.ifBlank { "file" }}\""
+        "edit_file" -> if (running) "Editing \"${shortTarget.ifBlank { "file" }}\"…" else "Edited \"${shortTarget.ifBlank { "file" }}\""
+        "list_workspace_files" -> if (running) "Listing workspace…" else "Listed workspace"
+        "delete_workspace_file" -> if (running) "Deleting file…" else "Deleted file"
+        "package_zip" -> if (running) "Packaging ZIP…" else "Packaged ZIP"
+        "run_shell" -> if (running) "Running shell…" else "Shell executed"
+        "use_skill" -> if (running) "Using skill ${shortTarget.ifBlank { "" }}…" else "Used skill ${shortTarget.ifBlank { "" }}"
+        "check_environment" -> if (running) "Checking environment…" else "Environment checked"
+        "save_memory" -> if (running) "Saving memory…" else "Saved memory"
+        "recall_memory" -> if (running) "Recalling memory…" else "Recalled memory"
+        "run_tests" -> if (running) "Testing…" else "Tests finished"
+        "build_project", "github_trigger_workflow" -> if (running) "Building APK…" else "Build triggered"
+        "zip_list" -> if (running) "Scanning ZIP…" else "Scanned ZIP"
+        "zip_search" -> if (running) "Searching ZIP…" else "Searched ZIP"
+        "zip_read" -> if (running) "Reading ZIP file…" else "Read ZIP file"
+        "mcp_status" -> if (running) "Checking MCP…" else "Checked MCP"
+        "mcp_read_resource" -> if (running) "Reading MCP resource…" else "Read MCP resource"
+        else -> when {
+            name.startsWith("mcp_") -> if (running) "Using MCP ${name.removePrefix("mcp_").take(22)}…" else "MCP ${name.removePrefix("mcp_").take(22)}"
+            name.startsWith("github_") -> name.removePrefix("github_").replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
+            else -> name.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
+        }
+    }
 }
 
 private fun compactArgs(raw: String): String {
@@ -489,7 +531,7 @@ private fun compactArgs(raw: String): String {
     if (!clean.startsWith("{")) return clean.take(60)
     return runCatching {
         val o = JSONObject(clean)
-        val preferred = listOf("query", "subject", "path", "repo", "url", "filter", "name", "uri")
+        val preferred = listOf("path", "command", "skill", "query", "subject", "repo", "url", "filter", "name", "uri", "key")
         for (k in preferred) {
             if (o.has(k) && o.optString(k).isNotBlank()) return@runCatching o.optString(k).take(60)
         }
@@ -498,16 +540,74 @@ private fun compactArgs(raw: String): String {
     }.getOrDefault(clean.take(60))
 }
 
-/** Polished animated tool execution card with spring transitions and icons. */
+/** Small Termux-style `>_` terminal badge that pulses ONLY while shell execution is active. */
 @Composable
-fun ToolActivityCard(tools: List<JSONObject>, streaming: Boolean, animate: Boolean = true) {
+fun TermuxBadge(active: Boolean, failed: Boolean = false, size: Dp = 20.dp) {
+    val alpha = if (active) {
+        val t = rememberInfiniteTransition(label = "termuxPulse")
+        val a by t.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "termuxAlpha",
+        )
+        a
+    } else 1f
+    val border = when {
+        active -> AccentGreen
+        failed -> AccentRed.copy(alpha = 0.6f)
+        else -> Color(0xFF2D4A36)
+    }
+    Box(
+        Modifier
+            .size(size)
+            .alpha(alpha)
+            .background(Color(0xFF0B140E), RoundedCornerShape(5.dp))
+            .border(1.dp, border, RoundedCornerShape(5.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            ">_",
+            fontSize = (size.value * 0.45f).sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            color = if (failed) AccentRed else AccentGreen,
+        )
+    }
+}
+
+@Composable
+fun ToolActivityCard(tools: List<JSONObject>, streaming: Boolean, animate: Boolean = true, thinking: Boolean = false) {
+    ExecutionTimelineCard(tools = tools, streaming = streaming, animate = animate, thinking = thinking)
+}
+
+/**
+ * Real-time animated task timeline connected directly to ToolRun events:
+ * - Animations run ONLY while a step is actively running.
+ * - Tapping a created/edited file opens the in-app Code Viewer (with Copy & Share).
+ * - Tapping a Shell step opens the expandable Termux-style terminal panel with chronological history.
+ */
+@Composable
+fun ExecutionTimelineCard(
+    tools: List<JSONObject>,
+    streaming: Boolean,
+    animate: Boolean = true,
+    thinking: Boolean = false,
+) {
+    val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
+    var viewingFile by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var viewingShellIndex by remember { mutableStateOf<Int?>(null) }
+
     val runningTool = tools.lastOrNull { it.optString("state") == "running" }
     val allDone = runningTool == null && tools.all { it.optString("state") == "done" }
     val hasFailure = tools.any { it.optString("state") == "failed" }
+    val shellEvents = remember(tools) { tools.filter { it.optString("kind") == "shell" || it.optString("name") == "run_shell" } }
+
     val borderColor = when {
-        runningTool != null -> AccentBlue.copy(alpha = 0.45f)
-        hasFailure -> AccentRed.copy(alpha = 0.4f)
+        runningTool != null -> AccentBlue.copy(alpha = 0.5f)
+        thinking && streaming -> AccentAmber.copy(alpha = 0.45f)
+        hasFailure -> AccentRed.copy(alpha = 0.45f)
         else -> Line
     }
 
@@ -520,20 +620,28 @@ fun ToolActivityCard(tools: List<JSONObject>, streaming: Boolean, animate: Boole
             .then(if (animate) Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)) else Modifier)
             .clickable { expanded = !expanded },
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val lead = runningTool ?: tools.last()
+                val leadName = lead.optString("name")
+                val leadKind = lead.optString("kind").ifBlank { ToolRun.classifyKind(leadName) }
                 val leadState = lead.optString("state")
-                when (leadState) {
-                    "running" -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentBlue)
-                    "done" -> Icon(Icons.Default.CheckCircle, null, tint = AccentGreen, modifier = Modifier.size(15.dp))
-                    else -> Icon(Icons.Default.Error, null, tint = AccentRed, modifier = Modifier.size(15.dp))
+
+                if (leadKind == "shell") {
+                    TermuxBadge(active = leadState == "running", failed = leadState == "failed", size = 20.dp)
+                } else {
+                    when (leadState) {
+                        "running" -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentBlue)
+                        "done" -> Icon(Icons.Default.CheckCircle, null, tint = AccentGreen, modifier = Modifier.size(15.dp))
+                        else -> Icon(Icons.Default.Error, null, tint = AccentRed, modifier = Modifier.size(15.dp))
+                    }
+                    Icon(toolIcon(leadName, leadKind), null, tint = if (runningTool != null) AccentBlue else Dim, modifier = Modifier.size(15.dp))
                 }
-                Icon(toolIcon(lead.optString("name")), null, tint = if (runningTool != null) AccentBlue else Dim, modifier = Modifier.size(15.dp))
+
                 val headline = when {
-                    runningTool != null -> "${toolDisplayLabel(lead.optString("name"))}…"
-                    tools.size == 1 -> toolDisplayLabel(lead.optString("name"))
-                    else -> "${tools.size} actions completed" + if (hasFailure) " (with error)" else ""
+                    runningTool != null -> toolActionLabel(leadName, "running", lead.optString("args"))
+                    tools.size == 1 -> toolActionLabel(leadName, leadState, lead.optString("args"))
+                    else -> "${tools.size} steps completed" + if (hasFailure) " (with error)" else ""
                 }
                 Text(
                     headline,
@@ -546,7 +654,7 @@ fun ToolActivityCard(tools: List<JSONObject>, streaming: Boolean, animate: Boole
                 )
                 val argPreview = compactArgs(lead.optString("args"))
                 if (!expanded && argPreview.isNotBlank() && (runningTool != null || tools.size == 1)) {
-                    Text(argPreview, fontSize = 11.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                    Text(argPreview, fontSize = 11.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 115.dp))
                 }
                 if (allDone && !expanded) {
                     val totalMs = tools.sumOf { it.optLong("ms", 0L) }
@@ -559,33 +667,93 @@ fun ToolActivityCard(tools: List<JSONObject>, streaming: Boolean, animate: Boole
                 HorizontalDivider(color = Line.copy(alpha = 0.6f))
                 tools.forEach { t ->
                     val name = t.optString("name")
+                    val kind = t.optString("kind").ifBlank { ToolRun.classifyKind(name) }
                     val st = t.optString("state")
                     val ms = t.optLong("ms", 0L)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            when (st) {
-                                "running" -> CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp, color = AccentBlue)
-                                "done" -> Icon(Icons.Default.CheckCircle, null, tint = AccentGreen, modifier = Modifier.size(12.dp))
-                                else -> Icon(Icons.Default.Error, null, tint = AccentRed, modifier = Modifier.size(12.dp))
-                            }
-                            Text(name, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFFDADAE0), modifier = Modifier.weight(1f))
-                            if (ms > 0) Text("${ms} ms", fontSize = 10.sp, color = Dim)
-                        }
-                        val arg = t.optString("args")
-                        if (arg.isNotBlank()) Text(arg, fontSize = 10.sp, color = Dim, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (expanded) {
-                            val detail = t.optString("detail")
-                            if (detail.isNotBlank()) {
-                                Surface(color = Color(0xFF17171A), shape = RoundedCornerShape(8.dp)) {
-                                    SelectionContainer {
+                    val filePath = t.optString("filePath").ifBlank { null }
+                    val fileContent = t.optString("fileContent").ifBlank { null }
+                    val isShell = kind == "shell"
+                    val isFileViewable = filePath != null && fileContent != null
+
+                    Surface(
+                        color = if (st == "running") Color(0xFF1E222B) else Color(0xFF1A1A1E),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            0.75.dp,
+                            when {
+                                st == "running" -> AccentBlue.copy(alpha = 0.45f)
+                                st == "failed" -> AccentRed.copy(alpha = 0.4f)
+                                else -> Line.copy(alpha = 0.5f)
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = isShell || isFileViewable) {
+                                if (isShell) {
+                                    viewingShellIndex = shellEvents.indexOf(t).coerceAtLeast(0)
+                                } else if (isFileViewable) {
+                                    viewingFile = filePath!! to fileContent!!
+                                }
+                            },
+                    ) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                if (isShell) {
+                                    TermuxBadge(active = st == "running", failed = st == "failed", size = 18.dp)
+                                } else {
+                                    when (st) {
+                                        "running" -> CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp, color = AccentBlue)
+                                        "done" -> Icon(Icons.Default.CheckCircle, null, tint = AccentGreen, modifier = Modifier.size(13.dp))
+                                        else -> Icon(Icons.Default.Error, null, tint = AccentRed, modifier = Modifier.size(13.dp))
+                                    }
+                                    Icon(toolIcon(name, kind), null, tint = if (st == "running") AccentBlue else Dim, modifier = Modifier.size(13.dp))
+                                }
+                                Text(
+                                    toolActionLabel(name, st, t.optString("args")),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (st == "failed") AccentRed else Color(0xFFE4E4EA),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isShell && st != "running") {
+                                    val exitCode = t.optInt("exitCode", 0)
+                                    Surface(
+                                        color = (if (exitCode == 0) AccentGreen else AccentRed).copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(6.dp),
+                                    ) {
                                         Text(
-                                            detail.take(450),
-                                            fontSize = 10.sp,
+                                            "exit $exitCode",
+                                            fontSize = 9.sp,
                                             fontFamily = FontFamily.Monospace,
-                                            color = if (st == "failed") AccentRed else Color(0xFFB4B4BC),
-                                            modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                            color = if (exitCode == 0) AccentGreen else AccentRed,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                         )
                                     }
+                                }
+                                if (isFileViewable) {
+                                    Text("View", fontSize = 10.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                                } else if (isShell) {
+                                    Text("Terminal", fontSize = 10.sp, color = AccentGreen, fontWeight = FontWeight.SemiBold)
+                                }
+                                if (ms > 0) Text("${ms}ms", fontSize = 10.sp, color = Dim)
+                            }
+                            if (isShell) {
+                                val cmd = t.optString("shellCommand").ifBlank { compactArgs(t.optString("args")) }
+                                if (cmd.isNotBlank()) {
+                                    Text("$ $cmd", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = AccentGreen.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else {
+                                val arg = compactArgs(t.optString("args"))
+                                if (arg.isNotBlank() && arg !in toolActionLabel(name, st, t.optString("args"))) {
+                                    Text(arg, fontSize = 10.sp, color = Dim, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (expanded && st == "failed") {
+                                val detail = t.optString("detail")
+                                if (detail.isNotBlank()) {
+                                    Text(detail.take(300), fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = AccentRed)
                                 }
                             }
                         }
@@ -593,6 +761,274 @@ fun ToolActivityCard(tools: List<JSONObject>, streaming: Boolean, animate: Boole
                 }
             }
         }
+    }
+
+    viewingFile?.let { (path, content) ->
+        CodeFileViewerDialog(
+            filePath = path,
+            code = content,
+            onCopy = {
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText(path, content))
+            },
+            onDismiss = { viewingFile = null },
+        )
+    }
+
+    viewingShellIndex?.let {
+        TermuxTerminalSheet(
+            shellEvents = shellEvents,
+            initialIndex = it,
+            onCopy = { text ->
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Shell output", text))
+            },
+            onDismiss = { viewingShellIndex = null },
+        )
+    }
+}
+
+/** Expandable Termux-style terminal sheet with command at top, output below, exit code, timing, and chronological history. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TermuxTerminalSheet(
+    shellEvents: List<JSONObject>,
+    initialIndex: Int = 0,
+    onCopy: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (shellEvents.isEmpty()) return
+    var selected by remember { mutableStateOf(initialIndex.coerceIn(0, shellEvents.lastIndex)) }
+    val current = shellEvents[selected]
+    val cmd = current.optString("shellCommand").ifBlank { compactArgs(current.optString("args")) }
+    val output = current.optString("shellOutput").ifBlank { current.optString("detail") }
+    val exitCode = current.optInt("exitCode", if (current.optString("state") == "failed") 1 else 0)
+    val ms = current.optLong("ms", 0L)
+    val running = current.optString("state") == "running"
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFF0E1210),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).width(36.dp).height(4.dp).background(Color(0xFF2B3B30), RoundedCornerShape(2.dp)))
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TermuxBadge(active = running, failed = exitCode != 0 && !running, size = 24.dp)
+                Text("Terminal", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFEAF5ED), modifier = Modifier.weight(1f))
+                if (!running) {
+                    Surface(
+                        color = (if (exitCode == 0) AccentGreen else AccentRed).copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            "exit $exitCode • ${ms}ms",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (exitCode == 0) AccentGreen else AccentRed,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = { onCopy("$ $cmd\n\n$output") }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.ContentCopy, "Copy", tint = Dim, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            if (shellEvents.size > 1) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    shellEvents.forEachIndexed { idx, ev ->
+                        val active = idx == selected
+                        val evExit = ev.optInt("exitCode", 0)
+                        Surface(
+                            color = if (active) Color(0xFF1A2A20) else Color(0xFF151917),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, if (active) AccentGreen.copy(alpha = 0.6f) else Line),
+                            modifier = Modifier.clickable { selected = idx },
+                        ) {
+                            Text(
+                                "#${idx + 1} ${ev.optString("shellCommand").ifBlank { "cmd" }.take(18)}",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (evExit != 0) AccentRed else if (active) AccentGreen else Dim,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Executed command at top
+            Surface(color = Color(0xFF151C18), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, Color(0xFF25352B))) {
+                SelectionContainer {
+                    Text(
+                        "$ $cmd",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = AccentGreen,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    )
+                }
+            }
+
+            // Actual command output below
+            Surface(
+                color = Color(0xFF090B0A),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, Color(0xFF222824)),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 340.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        output.ifBlank { if (running) "Running…" else "(no output)" },
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (exitCode != 0 && !running) AccentRed else Color(0xFFD2DDD5),
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Modal Code Viewer for created/edited workspace files with Copy support. */
+@Composable
+fun CodeFileViewerDialog(filePath: String, code: String, onCopy: () -> Unit, onDismiss: () -> Unit) {
+    var copied by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            color = Color(0xFF18181D),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, Line),
+            modifier = Modifier.fillMaxWidth().padding(14.dp).heightIn(max = 560.dp),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Code, null, tint = AccentBlue, modifier = Modifier.size(18.dp))
+                    Text(filePath, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    TextButtonLike(if (copied) "Copied!" else "Copy") {
+                        onCopy()
+                        copied = true
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, "Close", tint = Dim, modifier = Modifier.size(18.dp))
+                    }
+                }
+                HorizontalDivider(color = Line.copy(alpha = 0.6f))
+                Surface(color = Color(0xFF111115), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                    SelectionContainer {
+                        Text(
+                            code,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFFE2E2EA),
+                            modifier = Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(10.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextButtonLike(label: String, onClick: () -> Unit) {
+    Surface(
+        color = AccentBlue.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(999.dp),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(label, fontSize = 11.sp, color = AccentBlue, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+    }
+}
+
+/** Tappable deliverable chips for generated files, source ZIPs, and APK/live URLs. */
+@Composable
+fun DeliverablesBar(deliverables: List<JSONObject>, onNotice: (String) -> Unit) {
+    if (deliverables.isEmpty()) return
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    var viewingFile by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        deliverables.forEach { d ->
+            val kind = d.optString("kind")
+            val name = d.optString("name")
+            val target = d.optString("target")
+            val icon = when (kind) {
+                "zip" -> Icons.Default.FolderZip
+                "url" -> Icons.AutoMirrored.Filled.OpenInNew
+                else -> Icons.Default.Code
+            }
+            val color = when (kind) {
+                "zip" -> AccentAmber
+                "url" -> AccentGreen
+                else -> AccentBlue
+            }
+            Surface(
+                color = color.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+                modifier = Modifier.clickable {
+                    when (kind) {
+                        "url" -> runCatching { uriHandler.openUri(target) }
+                        "zip" -> {
+                            val file = File(target)
+                            if (file.exists()) {
+                                runCatching {
+                                    val uri = FileProvider.getUriForFile(context, "com.agent.app.files", file)
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/zip"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Export $name"))
+                                }.onFailure { onNotice("Share failed: ${it.message}") }
+                            } else onNotice("ZIP file not found")
+                        }
+                        else -> {
+                            val file = File(target)
+                            if (file.exists()) viewingFile = name to file.readText().take(20_000)
+                            else onNotice("File not found")
+                        }
+                    }
+                },
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(icon, null, tint = color, modifier = Modifier.size(13.dp))
+                    Text(name, fontSize = 11.sp, color = Color(0xFFEAEAEF), fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+            }
+        }
+    }
+
+    viewingFile?.let { (name, content) ->
+        CodeFileViewerDialog(
+            filePath = name,
+            code = content,
+            onCopy = {
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText(name, content))
+                onNotice("Copied $name")
+            },
+            onDismiss = { viewingFile = null },
+        )
     }
 }
 

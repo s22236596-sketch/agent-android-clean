@@ -56,6 +56,7 @@ private fun deleteChat(app: AgentApp, chatId: String) {
     val messages = app.db.messages(chatId)
     messages.forEach { app.generator.stop(it.id) }
     messages.flatMap { it.attachments }.forEach { File(it.path).delete() }
+    ProjectWorkspace.forChat(app, chatId).root.deleteRecursively()
     app.db.delete(chatId)
 }
 

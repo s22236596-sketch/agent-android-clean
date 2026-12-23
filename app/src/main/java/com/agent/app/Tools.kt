@@ -3,11 +3,15 @@ package com.agent.app
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Live record of what tools did during one answer; persisted as the message's meta. */
-class ToolRun(private val onChange: () -> Unit = {}) {
+/** Live record of what tools & skills did during one answer; persisted as the message's meta. */
+class ToolRun(
+    private val workspace: ProjectWorkspace? = null,
+    private val onChange: () -> Unit = {},
+) {
     private val events = mutableListOf<JSONObject>()
     private val sources = LinkedHashMap<String, JSONObject>()
     private val images = mutableListOf<JSONObject>()
+    private val deliverables = LinkedHashMap<String, JSONObject>()
     private var thinking = false
     private var phase: String? = null
     var tokens: JSONObject? = null
@@ -32,24 +36,48 @@ class ToolRun(private val onChange: () -> Unit = {}) {
         if (changed && notify) onChange()
     }
 
-    fun start(name: String, args: String): JSONObject {
+    fun start(name: String, args: String, extra: Map<String, Any?> = emptyMap()): JSONObject {
         val e = JSONObject()
             .put("name", name)
+            .put("kind", classifyKind(name))
             .put("args", args.take(240))
             .put("state", "running")
             .put("startedAt", System.currentTimeMillis())
+        extra.forEach { (k, v) -> if (v != null) e.put(k, v) }
         synchronized(this) { events.add(e) }
         onChange()
         return e
     }
 
-    fun finish(e: JSONObject, ok: Boolean, detail: String) {
+    fun updateEvent(e: JSONObject, patch: JSONObject.() -> Unit) {
+        synchronized(this) { e.patch() }
+        onChange()
+    }
+
+    fun finish(e: JSONObject, ok: Boolean, detail: String, extra: Map<String, Any?> = emptyMap()) {
         synchronized(this) {
             val start = e.optLong("startedAt", 0L)
             if (start > 0L) e.put("ms", (System.currentTimeMillis() - start).coerceAtLeast(0L))
-            e.put("state", if (ok) "done" else "failed").put("detail", detail.take(900))
+            e.put("state", if (ok) "done" else "failed")
+                .put("detail", Diag.redact(detail).take(1400))
+            extra.forEach { (k, v) -> if (v != null) e.put(k, v) }
         }
         onChange()
+    }
+
+    fun spillIfLarge(toolName: String, result: String, limit: Int = 5500): String {
+        if (result.length <= limit) return result
+        val ws = workspace ?: return result.take(limit)
+        return runCatching { ws.spillLargeOutput(toolName, result, limit).preview }.getOrElse { result.take(limit) }
+    }
+
+    @Synchronized
+    fun addDeliverable(kind: String, name: String, target: String, sizeBytes: Long = 0L) {
+        deliverables[target] = JSONObject()
+            .put("kind", kind)
+            .put("name", name)
+            .put("target", target)
+            .put("size", sizeBytes)
     }
 
     /** Returns the citation number for a URL. Stores optional snippet for rich source previews. */
@@ -78,15 +106,40 @@ class ToolRun(private val onChange: () -> Unit = {}) {
         .put("tools", JSONArray(events))
         .put("sources", JSONArray(sources.values.toList()))
         .put("images", JSONArray(images))
+        .put("deliverables", JSONArray(deliverables.values.toList()))
         .put("thinking", thinking)
         .put("phase", phase)
         .put("tokens", tokens)
         .toString()
+
+    companion object {
+        fun classifyKind(name: String): String = when {
+            name == "run_shell" -> "shell"
+            name == "create_file" || name == "write_file" -> "file_create"
+            name == "edit_file" -> "file_edit"
+            name == "read_file" || name == "read_workspace_file" || name == "zip_read" -> "file_read"
+            name == "use_skill" -> "skill"
+            name.startsWith("mcp_") -> "mcp"
+            name == "web_search" || name == "fetch_page" || name == "image_search" || name == "check_download" -> "web"
+            name == "build_project" || name == "github_trigger_workflow" || name == "package_zip" -> "build"
+            name == "run_tests" -> "test"
+            name == "check_environment" -> "env"
+            name == "save_memory" || name == "recall_memory" -> "memory"
+            name.startsWith("github_") -> "github"
+            name.startsWith("zip_") || name.endsWith("_workspace_files") || name == "delete_workspace_file" -> "file"
+            else -> "tool"
+        }
+    }
 }
 
 class Param(val name: String, val description: String, val required: Boolean = true, val type: String = "string")
 
-class AgentTool(val name: String, val description: String, val schema: JSONObject, private val body: (JSONObject, ToolRun) -> String) {
+class AgentTool(
+    val name: String,
+    val description: String,
+    val schema: JSONObject,
+    private val body: (JSONObject, ToolRun) -> String,
+) {
     constructor(name: String, description: String, params: List<Param>, body: (JSONObject, ToolRun) -> String) :
         this(name, description, schemaOf(params), body)
 
@@ -99,14 +152,44 @@ class AgentTool(val name: String, val description: String, val schema: JSONObjec
             val args = JSONObject(raw.ifBlank { "{}" })
             val required = schema.optJSONArray("required") ?: JSONArray()
             for (i in 0 until required.length()) require(args.has(required.getString(i))) { "Missing argument: ${required.getString(i)}" }
-            val result = body(args, run).take(6000)
-            run.finish(event, true, result)
+            val rawResult = body(args, run)
+            val result = run.spillIfLarge(name, rawResult)
+            val extra = extractEventMetadata(name, args, rawResult)
+            run.finish(event, true, result, extra)
             result
         } catch (t: Exception) {
             val message = Diag.redact(t.message ?: t.javaClass.simpleName)
             Diag.log("tool $name: $message")
             run.finish(event, false, message)
             JSONObject().put("error", message).toString()
+        }
+    }
+
+    private fun extractEventMetadata(name: String, args: JSONObject, rawResult: String): Map<String, Any?> {
+        return when (name) {
+            "create_file", "write_file", "edit_file" -> {
+                val path = args.optString("path")
+                val content = args.optString("content").ifBlank { args.optString("replace") }
+                mapOf(
+                    "filePath" to path.ifBlank { null },
+                    "fileContent" to content.take(16_000).ifBlank { null },
+                )
+            }
+            "use_skill" -> mapOf("skillName" to args.optString("skill").ifBlank { null })
+            "run_shell" -> {
+                val parsed = runCatching { JSONObject(rawResult) }.getOrNull()
+                if (parsed != null) {
+                    mapOf(
+                        "shellCommand" to parsed.optString("command", args.optString("command")),
+                        "shellOutput" to parsed.optString("output").take(8000),
+                        "exitCode" to parsed.optInt("exitCode", 0),
+                        "shellCwd" to parsed.optString("cwd"),
+                    )
+                } else {
+                    mapOf("shellCommand" to args.optString("command"), "shellOutput" to rawResult.take(8000))
+                }
+            }
+            else -> emptyMap()
         }
     }
 

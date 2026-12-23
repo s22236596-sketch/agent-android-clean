@@ -782,6 +782,11 @@ private fun Composer(app: AgentApp, chatId: String, messages: List<Msg>, open: (
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToolGroupRow("Built-in (Offline)", "read_file, zip_list, zip_search, zip_read", AccentGreen)
                     ToolGroupRow(
+                        "Autonomous Worker",
+                        "create_file, edit_file, read_workspace_file, list_workspace_files, package_zip, run_shell, use_skill, check_environment, save_memory, recall_memory, run_tests, build_project",
+                        AccentGreen,
+                    )
+                    ToolGroupRow(
                         "Web Search",
                         if (web) "web_search, fetch_page, check_download, image_search" else "OFF (toggle in composer)",
                         if (web) AccentBlue else Dim,
@@ -928,16 +933,23 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
     val tools = objects(meta.optJSONArray("tools"))
     val sources = objects(meta.optJSONArray("sources"))
     val groups = objects(meta.optJSONArray("images"))
+    val deliverables = objects(meta.optJSONArray("deliverables"))
     val blocks = remember(m.text) { Md.parse(m.text) }
     val streaming = m.status == Status.STREAMING
+    val isThinking = meta.optBoolean("thinking")
     val phase = meta.optString("phase").ifBlank { null }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (tools.isNotEmpty()) ToolActivityCard(tools, streaming, animate)
+        if (tools.isNotEmpty()) ExecutionTimelineCard(tools, streaming, animate, isThinking)
 
         // ChatGPT-style compact sources strip while searching or when done.
         if (sources.isNotEmpty()) {
             SourcesChipBar(sources, animate)
+        }
+
+        // Generated files, ZIPs, and APK/live URL deliverables.
+        if (deliverables.isNotEmpty()) {
+            DeliverablesBar(deliverables) { msg -> app.postNotice(msg, NoticeKind.INFO) }
         }
 
         // Each image group sits after the first block that talks about its subject.

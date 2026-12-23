@@ -119,10 +119,74 @@ class GitHub(private val token: () -> String?, private val approve: (String, Str
                 }
             },
             AgentTool("github_workflow_runs", "Recent GitHub Actions workflow runs of a repository.", listOf(repo)) { a, _ ->
-                val r = JSONObject(api(repoPath(a.getString("repo")) + "/actions/runs?per_page=8"))
-                objects(r.optJSONArray("workflow_runs") ?: JSONArray()).joinToString("\n") {
-                    "${it.optString("name")} (${it.optString("head_branch")}) • ${it.optString("status")}/${it.optString("conclusion", "-")} • ${it.optString("head_sha").take(7)}"
-                }.ifEmpty { "No workflow runs" }
+                workflowRunsSummary(a.getString("repo"))
+            },
+            AgentTool(
+                "github_trigger_workflow",
+                "Trigger a GitHub Actions workflow dispatch (e.g. build.yml for remote APK build). Requires user approval.",
+                listOf(repo, Param("workflow", "workflow filename like build.yml"), Param("ref", "branch name (default main)", false)),
+            ) { a, _ ->
+                val r = a.getString("repo")
+                val wf = a.getString("workflow").trim()
+                val ref = a.optString("ref").ifBlank { "main" }
+                val path = repoPath(r)
+                check(approve("GitHub Actions chalayein?", "$r\nWorkflow: $wf\nBranch: $ref", "GitHub Actions", r)) { "User ne mana kar diya" }
+                api("$path/actions/workflows/${URLEncoder.encode(wf, "UTF-8")}/dispatches", "POST", JSONObject().put("ref", ref))
+                "Triggered workflow '$wf' on $r ($ref). Check status with github_workflow_runs."
+            },
+            AgentTool(
+                "github_artifacts",
+                "List build artifacts (e.g. APK) and run URLs for a GitHub Actions run or latest runs.",
+                listOf(repo, Param("run_id", "optional workflow run id", false)),
+            ) { a, run ->
+                val r = a.getString("repo")
+                val path = repoPath(r)
+                val runId = a.optString("run_id").trim().ifBlank {
+                    val runs = JSONObject(api("$path/actions/runs?per_page=5")).optJSONArray("workflow_runs") ?: JSONArray()
+                    if (runs.length() == 0) return@AgentTool "No workflow runs found for $r"
+                    runs.getJSONObject(0).getLong("id").toString()
+                }
+                val res = JSONObject(api("$path/actions/runs/$runId/artifacts"))
+                val arts = objects(res.optJSONArray("artifacts") ?: JSONArray())
+                if (arts.isEmpty()) return@AgentTool "No artifacts found for run #$runId (check https://github.com/$r/actions/runs/$runId)"
+                arts.forEach { art ->
+                    val name = art.optString("name", "artifact")
+                    val size = art.optLong("size_in_bytes", 0L)
+                    run.addDeliverable("url", name, "https://github.com/$r/actions/runs/$runId", size)
+                }
+                arts.joinToString("\n") {
+                    "${it.getString("name")} (${it.optLong("size_in_bytes") / 1024} KB) • https://github.com/$r/actions/runs/$runId"
+                }
+            },
+            AgentTool(
+                "github_upsert_file",
+                "Create or update a file in a GitHub repository. Requires user approval.",
+                listOf(
+                    repo,
+                    Param("path", "file path in repo"),
+                    Param("content", "full file content"),
+                    Param("message", "commit message", false),
+                    Param("branch", "branch name (default main)", false),
+                ),
+            ) { a, _ ->
+                val r = a.getString("repo")
+                val filePath = a.getString("path").trimStart('/')
+                require(".." !in filePath.split('/')) { "Invalid path" }
+                val content = a.getString("content")
+                val msg = a.optString("message").ifBlank { "Update $filePath via AGENT" }
+                val branch = a.optString("branch").ifBlank { "main" }
+                check(approve("GitHub file push karein?", "$r ($branch)\n$filePath\n\n$msg", "GitHub Write", r)) { "User ne mana kar diya" }
+                val encodedPath = filePath.split('/').filter { it.isNotEmpty() }.joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                val existingSha = runCatching {
+                    JSONObject(api("${repoPath(r)}/contents/$encodedPath?ref=${URLEncoder.encode(branch, "UTF-8")}")).optString("sha").ifBlank { null }
+                }.getOrNull()
+                val body = JSONObject()
+                    .put("message", msg)
+                    .put("content", Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8)))
+                    .put("branch", branch)
+                    .apply { if (existingSha != null) put("sha", existingSha) }
+                val res = JSONObject(api("${repoPath(r)}/contents/$encodedPath", "PUT", body))
+                res.optJSONObject("content")?.optString("html_url").orEmpty().ifBlank { "Updated $filePath on $r ($branch)" }
             },
             AgentTool("github_create_issue", "Create an issue. The user must approve it first.", listOf(repo, Param("title", "issue title"), Param("body", "issue text", false))) { a, _ ->
                 val path = repoPath(a.getString("repo"))
@@ -136,6 +200,13 @@ class GitHub(private val token: () -> String?, private val approve: (String, Str
                 JSONObject(api("$path/issues/$num/comments", "POST", JSONObject().put("body", a.getString("body")))).getString("html_url")
             },
         )
+    }
+
+    fun workflowRunsSummary(repo: String): String {
+        val r = JSONObject(api(repoPath(repo) + "/actions/runs?per_page=8"))
+        return objects(r.optJSONArray("workflow_runs") ?: JSONArray()).joinToString("\n") {
+            "#${it.optLong("id")} ${it.optString("name")} (${it.optString("head_branch")}) • ${it.optString("status")}/${it.optString("conclusion", "-")} • ${it.optString("html_url")}"
+        }.ifEmpty { "No workflow runs" }
     }
 
     companion object {

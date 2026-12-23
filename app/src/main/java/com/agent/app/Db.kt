@@ -21,7 +21,7 @@ data class Msg(
 )
 
 /** All persistence. Every write bumps [version] so the UI re-reads. */
-class Db(context: Context) : SQLiteOpenHelper(context, "agent.db", null, 2) {
+class Db(context: Context) : SQLiteOpenHelper(context, "agent.db", null, 3) {
     val version = MutableStateFlow(0L)
     private fun changed() = version.update { it + 1 }
 
@@ -39,6 +39,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "agent.db", null, 2) {
         )
         db.execSQL("CREATE INDEX idx_messages_chat ON messages(chat_id, created)")
         createAttachments(db)
+        createMemoryTables(db)
     }
 
     private fun createAttachments(db: SQLiteDatabase) {
@@ -49,6 +50,17 @@ class Db(context: Context) : SQLiteOpenHelper(context, "agent.db", null, 2) {
         db.execSQL("CREATE INDEX idx_attachments_message ON attachments(message_id)")
     }
 
+    private fun createMemoryTables(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS project_memory(chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE," +
+                "mem_key TEXT NOT NULL, mem_value TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(chat_id, mem_key))"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS indexed_files(chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE," +
+                "file_path TEXT NOT NULL, file_sig TEXT NOT NULL, summary TEXT NOT NULL, indexed_at INTEGER NOT NULL, PRIMARY KEY(chat_id, file_path))"
+        )
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE messages ADD COLUMN meta TEXT")
@@ -56,6 +68,9 @@ class Db(context: Context) : SQLiteOpenHelper(context, "agent.db", null, 2) {
             db.execSQL(
                 "INSERT INTO attachments SELECT id, attach_path, attach_name, 'text/plain', 'TEXT', 0, 0 FROM messages WHERE attach_path IS NOT NULL"
             )
+        }
+        if (oldVersion < 3) {
+            createMemoryTables(db)
         }
     }
 
@@ -151,6 +166,48 @@ class Db(context: Context) : SQLiteOpenHelper(context, "agent.db", null, 2) {
     fun message(id: String): Msg? =
         readableDatabase.rawQuery("SELECT * FROM messages WHERE id=?", arrayOf(id))
             .use { c -> if (c.moveToFirst()) c.toMsg() else null }
+
+    fun saveMemory(chatId: String, key: String, value: String) {
+        writableDatabase.insertWithOnConflict(
+            "project_memory",
+            null,
+            ContentValues().apply {
+                put("chat_id", chatId)
+                put("mem_key", key.trim().take(80))
+                put("mem_value", value.trim().take(2000))
+                put("updated", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+        changed()
+    }
+
+    fun memories(chatId: String): Map<String, String> = readableDatabase.rawQuery(
+        "SELECT mem_key, mem_value FROM project_memory WHERE chat_id=? ORDER BY updated DESC LIMIT 30",
+        arrayOf(chatId),
+    ).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+    }
+
+    fun saveIndexedFile(chatId: String, path: String, sig: String, summary: String) {
+        writableDatabase.insertWithOnConflict(
+            "indexed_files",
+            null,
+            ContentValues().apply {
+                put("chat_id", chatId)
+                put("file_path", path)
+                put("file_sig", sig)
+                put("summary", summary.take(3000))
+                put("indexed_at", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun getIndexedFile(chatId: String, path: String, sig: String): String? = readableDatabase.rawQuery(
+        "SELECT summary FROM indexed_files WHERE chat_id=? AND file_path=? AND file_sig=?",
+        arrayOf(chatId, path, sig),
+    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
 
     private fun Cursor.str(n: String): String? = getString(getColumnIndexOrThrow(n))
     private fun Cursor.toMsg() = Msg(

@@ -168,4 +168,77 @@ class CoreTest {
         assertTrue("Live download check did not identify a direct file", download.getBoolean("is_direct_file"))
         println("LIVE download: " + download)
     }
+
+    @Test fun projectWorkspaceAndPathSafety() {
+        val dir = kotlin.io.path.createTempDirectory("ws-test").toFile().apply { deleteOnExit() }
+        val ws = ProjectWorkspace(dir)
+        val created = ws.writeFile("src/MainActivity.kt", "package com.example\nfun main() = println(\"hi\")")
+        assertTrue(created.created)
+        assertEquals(2, created.lines)
+
+        val edited = ws.editFile("src/MainActivity.kt", "\"hi\"", "\"hello\"")
+        assertEquals(1, edited.replacements)
+        assertTrue(ws.readFile("src/MainActivity.kt").contains("hello"))
+
+        assertFalse(runCatching { ws.writeFile("../escape.txt", "x") }.isSuccess)
+
+        val zipFile = ws.packageZip("app-src.zip")
+        assertTrue(zipFile.exists() && zipFile.length() > 0)
+
+        val large = "A".repeat(12_000)
+        val spill = ws.spillLargeOutput("mcp_big", large, inlineLimit = 2000)
+        assertTrue(spill.preview.contains(spill.path))
+        assertTrue(spill.preview.length < 3000)
+        assertTrue(ws.readFile(spill.path).contains("AAAA"))
+    }
+
+    @Test fun workspaceIndexCachesZip() {
+        WorkspaceIndex.clear()
+        val z = zip("src/App.kt" to "class App", "node_modules/x.js" to "noise")
+        val first = WorkspaceIndex.indexZip(z)
+        assertFalse(first.cached)
+        assertEquals(1, first.fileCount)
+        assertEquals(1, first.skippedCount)
+
+        val second = WorkspaceIndex.indexZip(z)
+        assertTrue(second.cached)
+        assertTrue(WorkspaceIndex.compactReference(second).contains("zip_list"))
+    }
+
+    @Test fun shellExecutorRunsAndGuards() {
+        val dir = kotlin.io.path.createTempDirectory("sh-test").toFile().apply { deleteOnExit() }
+        assertTrue(ShellExecutor.isReadOnly("ls -la"))
+        assertFalse(ShellExecutor.isReadOnly("echo hi > out.txt"))
+        assertFalse(runCatching { ShellExecutor.validateCommand("rm -rf /") }.isSuccess)
+
+        val ok = ShellExecutor.execute("echo hello_agent && echo token=ghp_0123456789abcdef", dir, 5)
+        assertEquals(0, ok.exitCode)
+        assertTrue(ok.output.contains("hello_agent"))
+        assertFalse(ok.output.contains("ghp_0123456789abcdef"))
+
+        val fail = ShellExecutor.execute("exit 7", dir, 5)
+        assertEquals(7, fail.exitCode)
+    }
+
+    @Test fun skillRegistryDiscovery() {
+        assertNotNull(SkillRegistry.get("android_apk_builder"))
+        val discovered = SkillRegistry.discoverForQuery("Build an Android Kotlin APK with Gradle")
+        assertTrue(discovered.any { it.id == "android_apk_builder" })
+    }
+
+    @Test fun toolRunTimelineAndDeliverables() {
+        val dir = kotlin.io.path.createTempDirectory("run-test").toFile().apply { deleteOnExit() }
+        val ws = ProjectWorkspace(dir)
+        val run = ToolRun(ws)
+        run.addDeliverable("file", "MainActivity.kt", "/tmp/MainActivity.kt", 128L)
+        val tool = AgentTool("create_file", "create", listOf(Param("path", "p"), Param("content", "c"))) { a, _ ->
+            ws.writeFile(a.getString("path"), a.getString("content"))
+            "ok"
+        }
+        tool.execute("""{"path":"MainActivity.kt","content":"class MainActivity {}"}""", run)
+        val meta = JSONObject(run.json())
+        assertEquals("file_create", meta.getJSONArray("tools").getJSONObject(0).getString("kind"))
+        assertEquals("MainActivity.kt", meta.getJSONArray("tools").getJSONObject(0).getString("filePath"))
+        assertEquals(1, meta.getJSONArray("deliverables").length())
+    }
 }
