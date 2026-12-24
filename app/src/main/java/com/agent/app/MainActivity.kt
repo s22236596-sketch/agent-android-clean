@@ -60,6 +60,7 @@ object Appearance {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestPermissions(arrayOf("com.termux.permission.RUN_COMMAND"), 77)
         enableEdgeToEdge()
         val app = application as AgentApp
         app.syncPrefs()

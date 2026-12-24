@@ -1,0 +1,75 @@
+package com.agent.app
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.Bundle
+import android.util.Base64
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+
+fun termuxTool(app: AgentApp, ws: ProjectWorkspace) = AgentTool(
+    "termux_shell",
+    "Run any bash command in the user's Termux and get its output. Use it whenever something must be run, checked, installed or served. " +
+        "Workspace files are copied into the current folder first. To serve a website run: nohup python -m http.server 8000 >/dev/null 2>&1 & and give http://127.0.0.1:8000",
+    listOf(Param("command", "bash command")),
+) { a, _ ->
+    val command = a.getString("command")
+    if (!app.approvals.ask("Termux command", command, "Shell")) return@AgentTool "User denied the command"
+    var size = 0L
+    val sync = ws.root.walkTopDown().filter { it.isFile && '\'' !in it.path }.takeWhile { size += it.length(); size < 150_000 }.joinToString("") {
+        val rel = it.relativeTo(ws.root).path
+        "mkdir -p \"$(dirname './$rel')\"; echo ${Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)} | base64 -d > './$rel'\n"
+    }
+    val script = "mkdir -p ~/agent-ws/${ws.root.name} && cd ~/agent-ws/${ws.root.name} || exit 1\n$sync$command\n"
+    val action = "com.agent.app.TERMUX." + UUID.randomUUID()
+    val queue = ArrayBlockingQueue<Bundle>(1)
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { queue.offer(i.getBundleExtra("result") ?: Bundle()) }
+    }
+    ContextCompat.registerReceiver(app, receiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
+    try {
+        val flags = PendingIntent.FLAG_ONE_SHOT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+        val reply = PendingIntent.getBroadcast(app, action.hashCode(), Intent(action).setPackage(app.packageName), flags)
+        app.startService(
+            Intent("com.termux.RUN_COMMAND").setClassName("com.termux", "com.termux.app.RunCommandService")
+                .putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-l"))
+                .putExtra("com.termux.RUN_COMMAND_STDIN", script)
+                .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+                .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", reply)
+        ) ?: error("Termux nahi mila")
+        val b = queue.poll(120, TimeUnit.SECONDS) ?: error("Timeout: lambe kaam ko nohup se background mein chalao")
+        "exit ${b.getInt("exitCode", -1)}\n${b.getString("stdout").orEmpty().takeLast(2500)}\n${b.getString("stderr").orEmpty().takeLast(800)}\n${b.getString("errmsg").orEmpty()}"
+    } finally {
+        app.unregisterReceiver(receiver)
+    }
+}
+
+private val callBlock = Regex("(?s)(?:```(?:json|tool_call)?|<tool_call>)\\s*(\\{.*?\\})\\s*(?:```|</tool_call>)")
+private val callName = Regex("\"(?:tool_name|name)\"\\s*:\\s*\"(\\w+)\"")
+
+/** Models without native tool calling print the call as text. Approvals still apply. */
+fun runTextToolCalls(text: String, tools: List<AgentTool>, run: ToolRun): String? =
+    callBlock.findAll(text).mapNotNull { m ->
+        val raw = m.groupValues[1]
+        val tool = tools.firstOrNull { it.name == callName.find(raw)?.groupValues?.get(1) } ?: return@mapNotNull null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return@mapNotNull "${tool.name}: invalid JSON, send one valid object"
+        val args = json.optJSONObject("parameters") ?: json.optJSONObject("arguments") ?: json
+        "${tool.name}: " + tool.execute(args.toString(), run).take(1500)
+    }.take(5).toList().takeIf { it.isNotEmpty() }?.joinToString("\n")
+
+fun isLooping(s: CharSequence): Boolean {
+    if (s.length < 300) return false
+    val tail = s.takeLast(800).toString()
+    val words = tail.replace("*", "").split(Regex("\\s+")).filter { it.isNotEmpty() }.takeLast(40)
+    if (words.size == 40 && words.toSet().size <= 3 && words.any { w -> w.any(Char::isLetter) }) return true
+    val unit = tail.takeLast(80)
+    return unit.any(Char::isLetter) && tail.split(unit).size > 3
+}
