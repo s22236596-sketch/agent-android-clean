@@ -175,7 +175,12 @@ class AgentApp : Application() {
         llm = Llm(this)
         models = Models(this)
         secrets = Secrets(this)
-        approvals = Approvals()
+        val allowedStore = getSharedPreferences("approvals", MODE_PRIVATE)
+        approvals = Approvals(
+            remembered = { allowedStore.getStringSet("ok", null).orEmpty() },
+            remember = { allowedStore.edit().putStringSet("ok", allowedStore.getStringSet("ok", null).orEmpty() + it).apply() },
+            forget = { allowedStore.edit().clear().apply() },
+        )
         cloud = CloudAi(
             accountId = { getSharedPreferences("settings", MODE_PRIVATE).getString("cfAccount", null) },
             token = { secrets.get("cloudflare") },

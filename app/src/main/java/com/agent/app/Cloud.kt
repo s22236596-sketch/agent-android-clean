@@ -301,13 +301,14 @@ class CloudAi(
                 return stream(body, session, run, isCancelled, onThought) { received = true; onText(it) }
             } catch (e: IOException) {
                 val limit = when {
+                    e is java.net.UnknownHostException -> 3 // network switching needs a little longer
                     e !is CloudHttpException -> 1
                     e.busy -> 2
                     else -> 0 // a used-up daily quota or a wrong key will not fix itself
                 }
                 if (received || isCancelled() || attempt++ >= limit) throw e
                 Diag.log("Free AI retry", e)
-                run.setPhase("Server busy, dobara try ($attempt/$limit)…")
+                run.setPhase((if (e is CloudHttpException) "Server busy" else "Network dikkat") + ", dobara try ($attempt/$limit)…")
                 Thread.sleep(retryDelayMs * attempt * attempt)
             }
         }

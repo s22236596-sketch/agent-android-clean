@@ -37,7 +37,7 @@ fun termuxTool(app: AgentApp, ws: ProjectWorkspace) = AgentTool(
             "mkdir -p \"\$(dirname './$rel')\" \"\$(dirname \"\$s\")\"; " +
             "echo ${Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)} | base64 -d > './$rel'; echo '$stamp' > \"\$s\"; fi\n"
     }
-    val script = "mkdir -p ~/agent-ws/${ws.root.name} && cd ~/agent-ws/${ws.root.name} || exit 1\n$sync$command\n"
+    val script = "mkdir -p ~/agent-ws/${ws.root.name} && cd ~/agent-ws/${ws.root.name} || exit 1\n$sync" + termuxJob(UUID.randomUUID().toString().take(8), command)
     val action = "com.agent.app.TERMUX." + UUID.randomUUID()
     val queue = ArrayBlockingQueue<Bundle>(1)
     val receiver = object : BroadcastReceiver() {
@@ -62,6 +62,26 @@ fun termuxTool(app: AgentApp, ws: ProjectWorkspace) = AgentTool(
     }
 }
 
+/** Runs the command as a job; after [wait] seconds it keeps running and the log path is returned. */
+fun termuxJob(id: String, command: String, wait: Int = 100): String = listOf(
+    "mkdir -p ~/.agent-jobs",
+    "log=~/.agent-jobs/$id.log; job=~/.agent-jobs/$id.sh",
+    "cat > \"\$job\" <<'AGENT_$id'",
+    command,
+    "AGENT_$id",
+    "nohup bash \"\$job\" > \"\$log\" 2>&1 < /dev/null &",
+    "pid=\$!",
+    "timeout $wait tail --pid=\$pid -f /dev/null",
+    "if kill -0 \$pid 2>/dev/null; then",
+    "  echo \"STILL RUNNING (pid \$pid). Do not start it again. Check later: kill -0 \$pid; tail -n 40 \$log\"",
+    "  tail -n 40 \"\$log\"",
+    "else",
+    "  wait \$pid; code=\$?",
+    "  if [ \$(wc -c < \"\$log\") -gt 60000 ]; then head -c 4000 \"\$log\"; echo; echo ...; tail -c 8000 \"\$log\"; else cat \"\$log\"; fi",
+    "  rm -f \"\$log\" \"\$job\"; exit \$code",
+    "fi",
+).joinToString("\n", postfix = "\n")
+
 /** Asks before a command unless the user chose "always allow"; destructive commands always ask. */
 fun allowCommand(app: AgentApp, title: String, command: String, source: String): Boolean {
     val risky = isDestructive(command)
@@ -69,6 +89,7 @@ fun allowCommand(app: AgentApp, title: String, command: String, source: String):
     return app.approvals.ask(
         title, command, "Shell", source,
         onAlways = if (risky) null else ({ app.setBoolPref("allowCommands", true) }),
+        rememberAs = if (risky) null else "cmd\n$source\n$command",
     )
 }
 

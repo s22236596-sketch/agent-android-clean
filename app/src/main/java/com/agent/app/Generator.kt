@@ -152,6 +152,11 @@ class Generator(private val app: AgentApp) {
                 Intent(app, GenService::class.java).setAction(APPROVE_DENY),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
+            val always = PendingIntent.getService(
+                app, APPROVAL_ID + 3,
+                Intent(app, GenService::class.java).setAction(APPROVE_ALWAYS),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
             val note = Notification.Builder(app, CH_ALERTS)
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle("${req.source}: ${req.title}")
@@ -161,6 +166,7 @@ class Generator(private val app: AgentApp) {
                 .setContentIntent(open)
                 .addAction(Notification.Action.Builder(null, "Allow", allow).build())
                 .addAction(Notification.Action.Builder(null, "Deny", deny).build())
+                .apply { if (req.onAlways != null) addAction(Notification.Action.Builder(null, "Hamesha", always).build()) }
                 .build()
             nm.notify(APPROVAL_ID, note)
         }
@@ -516,7 +522,11 @@ class Generator(private val app: AgentApp) {
             run.endThought()
             run.setThinking(false, notify = false)
             run.setPhase(null, notify = false)
-            val message = if (t is OutOfMemoryError) "Memory kam pad gayi. Context 4K karo ya dusre apps band karke retry karo." else (t.message ?: t.javaClass.simpleName)
+            val message = if (t is OutOfMemoryError) "Memory kam pad gayi. Context 4K karo ya dusre apps band karke retry karo." else when (t) {
+                is java.net.UnknownHostException -> "Internet nahi mil raha. Wi-Fi/mobile data check karke Retry karo."
+                is java.net.SocketTimeoutException -> "Server se jawab aane me bahut der hui. Retry karo."
+                else -> t.message ?: t.javaClass.simpleName
+            }
             app.db.setAnswer(messageId, out.toString(), Status.FAILED, error = message, meta = run.json())
             app.postNotice("Error: ${message.take(100)}", NoticeKind.ERROR)
             if (!app.isForeground) {
@@ -536,6 +546,7 @@ class Generator(private val app: AgentApp) {
         const val STOP = "com.agent.app.STOP"
         const val APPROVE_ALLOW = "com.agent.app.APPROVE_ALLOW"
         const val APPROVE_DENY = "com.agent.app.APPROVE_DENY"
+        const val APPROVE_ALWAYS = "com.agent.app.APPROVE_ALWAYS"
 
         fun buildLiveNotification(context: Context, title: String): Notification {
             val open = PendingIntent.getActivity(
@@ -574,6 +585,10 @@ class GenService : Service() {
             }
             Generator.APPROVE_ALLOW -> {
                 app.approvals.resolve(true)
+                return START_NOT_STICKY
+            }
+            Generator.APPROVE_ALWAYS -> {
+                app.approvals.resolve(true, always = true)
                 return START_NOT_STICKY
             }
             Generator.APPROVE_DENY -> {

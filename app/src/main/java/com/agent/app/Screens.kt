@@ -685,7 +685,9 @@ fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: 
                 Toggle("Token count dikhao", "tok/s & backend pill on replies", app.showTokens) { app.setBoolPref("showTokens", it) }
                 Toggle("Commands bina pooche chalao", "Termux aur app shell. Delete wali command phir bhi poochegi", app.allowCommands) {
                     app.setBoolPref("allowCommands", it)
+                    if (!it) app.approvals.forgetAll()
                 }
+                TextButton(onClick = { app.approvals.forgetAll() }) { Text("Allow ki hui commands bhool jao") }
                 Toggle("Background notifications", "Answer ready, errors aur approvals notify karo", app.bgNotifications) {
                     app.setBoolPref("bgNotifications", it)
                 }
@@ -1005,6 +1007,7 @@ private fun McpSection(app: AgentApp) {
                     }
                     Toggle("Bina pooche tools chalao", "Off rakhna zyada safe hai", s.autoAllow) {
                         app.mcp.update(s.copy(autoAllow = it))
+                        if (!it) app.approvals.forgetAll()
                     }
 
                     // Capability tabs (Tools | Resources | Prompts) when connected!

@@ -20,10 +20,25 @@ class Approval(
     val source: String = "AGENT",
     /** Present when the user may choose "always allow" for this kind of request. */
     val onAlways: (() -> Unit)? = null,
+    /** True when "Allow" is remembered for exactly this request. */
+    val remembers: Boolean = false,
 )
 
+/** Same JSON with keys in any order gives the same text. */
+fun canonicalJson(value: Any?): String = when (value) {
+    is JSONObject -> value.keys().asSequence().toList().sorted()
+        .joinToString(",", "{", "}") { JSONObject.quote(it) + ":" + canonicalJson(value.opt(it)) }
+    is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonicalJson(value.opt(it)) }
+    is String -> JSONObject.quote(value)
+    else -> value.toString()
+}
+
 /** Asks the user before anything that changes data outside the app. No answer means no. */
-class Approvals {
+class Approvals(
+    private val remembered: () -> Set<String> = { emptySet() },
+    private val remember: (String) -> Unit = {},
+    private val forget: () -> Unit = {},
+) {
     val pending = MutableStateFlow<Approval?>(null)
     var onRequest: ((Approval) -> Unit)? = null
     var onCleared: (() -> Unit)? = null
@@ -38,6 +53,13 @@ class Approvals {
         pending.value?.answer?.complete(false)
     }
 
+    /** Makes every remembered request ask again. */
+    fun forgetAll() = forget()
+
+    // Only a hash is stored, so commands and arguments that hold secrets are not saved.
+    private fun hash(text: String) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
     @Synchronized
     fun ask(
         title: String,
@@ -45,13 +67,18 @@ class Approvals {
         category: String = "Action",
         source: String = "AGENT",
         onAlways: (() -> Unit)? = null,
+        /** The full request; once allowed, the same one is not asked again. Null means always ask. */
+        rememberAs: String? = null,
     ): Boolean {
-        val request = Approval(title, detail.take(1800), CompletableDeferred(), category, source, onAlways)
+        val key = rememberAs?.let(::hash)
+        if (key != null && key in remembered()) return true
+        val request = Approval(title, detail.take(1800), CompletableDeferred(), category, source, onAlways, key != null)
         pending.value = request
         runCatching { onRequest?.invoke(request) }
         val ok = runBlocking { withTimeoutOrNull(120_000) { request.answer.await() } } == true
         pending.value = null
         runCatching { onCleared?.invoke() }
+        if (ok && key != null) remember(key)
         return ok
     }
 }
@@ -458,6 +485,7 @@ class McpManager(context: Context, private val secrets: Secrets, private val app
                                 servers.value.firstOrNull { it.id == server.id }?.let { update(it.copy(autoAllow = true)) }
                                 Unit
                             }),
+                            rememberAs = if (risky) null else "mcp\n${server.id}\n${server.url}\n$remote\n${canonicalJson(args)}",
                         )
                     ) { "User ne mana kar diya" }
                     updateState(server.id, "call $remote")
