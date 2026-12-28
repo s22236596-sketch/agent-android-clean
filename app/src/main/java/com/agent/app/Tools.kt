@@ -15,6 +15,9 @@ class ToolRun(
     private var thinking = false
     private var phase: String? = null
     var tokens: JSONObject? = null
+    /** Length of the answer text right now, so each tool card is shown where it happened. */
+    var textOffset: (() -> Int)? = null
+    val hasEvents: Boolean get() = synchronized(this) { events.isNotEmpty() }
 
     fun setThinking(active: Boolean, notify: Boolean = true) {
         val changed = synchronized(this) {
@@ -37,6 +40,7 @@ class ToolRun(
     }
 
     fun start(name: String, args: String, extra: Map<String, Any?> = emptyMap()): JSONObject {
+        val at = textOffset?.invoke()
         val e = JSONObject()
             .put("name", name)
             .put("kind", classifyKind(name))
@@ -44,6 +48,11 @@ class ToolRun(
             .put("state", "running")
             .put("startedAt", System.currentTimeMillis())
         extra.forEach { (k, v) -> if (v != null) e.put(k, v) }
+        if (at != null) e.put("at", at)
+        if (isCommandTool(name)) {
+            val command = runCatching { JSONObject(args).optString("command") }.getOrNull()
+            if (!command.isNullOrBlank()) e.put("shellCommand", Diag.redact(command).take(4000))
+        }
         synchronized(this) { events.add(e) }
         onChange()
         return e
@@ -114,7 +123,7 @@ class ToolRun(
 
     companion object {
         fun classifyKind(name: String): String = when {
-            name == "run_shell" -> "shell"
+            isCommandTool(name) -> "shell"
             name == "create_file" || name == "write_file" -> "file_create"
             name == "edit_file" -> "file_edit"
             name == "read_file" || name == "read_workspace_file" || name == "zip_read" -> "file_read"
@@ -154,8 +163,13 @@ class AgentTool(
             for (i in 0 until required.length()) require(args.has(required.getString(i))) { "Missing argument: ${required.getString(i)}" }
             val rawResult = body(args, run)
             val result = run.spillIfLarge(name, rawResult)
-            val extra = extractEventMetadata(name, args, rawResult)
-            run.finish(event, true, result, extra)
+            val shell = if (isCommandTool(name)) parseShellResult(rawResult) else null
+            val extra = if (shell == null) extractEventMetadata(name, args, rawResult) else mapOf(
+                "shellOutput" to Diag.redact(shell.output).takeLast(8000),
+                "exitCode" to shell.exitCode,
+                "shellCwd" to runCatching { JSONObject(rawResult).optString("cwd") }.getOrNull()?.ifBlank { null },
+            )
+            run.finish(event, shell == null || shell.exitCode == 0, result, extra)
             result
         } catch (t: Exception) {
             val message = Diag.redact(t.message ?: t.javaClass.simpleName)
@@ -176,19 +190,6 @@ class AgentTool(
                 )
             }
             "use_skill" -> mapOf("skillName" to args.optString("skill").ifBlank { null })
-            "run_shell" -> {
-                val parsed = runCatching { JSONObject(rawResult) }.getOrNull()
-                if (parsed != null) {
-                    mapOf(
-                        "shellCommand" to parsed.optString("command", args.optString("command")),
-                        "shellOutput" to parsed.optString("output").take(8000),
-                        "exitCode" to parsed.optInt("exitCode", 0),
-                        "shellCwd" to parsed.optString("cwd"),
-                    )
-                } else {
-                    mapOf("shellCommand" to args.optString("command"), "shellOutput" to rawResult.take(8000))
-                }
-            }
             else -> emptyMap()
         }
     }

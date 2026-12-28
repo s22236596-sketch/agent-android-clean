@@ -68,6 +68,7 @@ class Llm(private val context: Context) {
 
     val state = MutableStateFlow(LlmState())
     private var engine: Engine? = null
+    private val gguf by lazy { Gguf(context.applicationInfo.nativeLibraryDir, File(context.cacheDir, "llama.log")) }
     @Volatile private var active: Conversation? = null
     @Volatile private var loadJob: Job? = null
     @Volatile private var unloading = false
@@ -225,6 +226,7 @@ class Llm(private val context: Context) {
         active = null
         runCatching { engine?.close() }
         engine = null
+        gguf.stop()
         state.value = LlmState()
     }
 
@@ -239,13 +241,19 @@ class Llm(private val context: Context) {
 
     private suspend fun loadInternal(model: File, preferGpu: Boolean, requestedTokens: Int) = engineLock.withLock {
         val targetTokens = requestedTokens.coerceIn(4096, 32768)
-        if (engine != null && state.value.model == model.name && state.value.maxTokens == targetTokens) {
+        if ((engine != null || gguf.alive) && state.value.model == model.name && state.value.maxTokens == targetTokens) {
             return@withLock
         }
         val coroutineContext = currentCoroutineContext()
         try {
             unloadLocked()
             state.value = LlmState(loading = true, phase = "Model file check kar raha hai…", model = model.name, maxTokens = targetTokens)
+            if (model.name.endsWith(".gguf", true)) {
+                state.value = state.value.copy(phase = "GGUF load ho raha hai…")
+                val backend = gguf.start(model, preferGpu, maxOf(targetTokens, 8192)) { coroutineContext.ensureActive() }
+                state.value = LlmState(model = model.name, backend = backend, maxTokens = targetTokens)
+                return@withLock
+            }
             validateModelFile(model)
             coroutineContext.ensureActive()
 
@@ -345,6 +353,7 @@ class Llm(private val context: Context) {
     suspend fun generate(request: Request, run: ToolRun, onThought: () -> Unit, onText: (String) -> Unit) =
         withContext(engineDispatcher) {
             engineLock.withLock {
+                if (gguf.alive) { gguf.generate(request, run, onThought, onText); return@withLock }
                 val e = checkNotNull(engine) { "Model loaded nahi hai" }
                 val providers = request.tools.map { t ->
                     tool(object : OpenApiTool {
@@ -390,6 +399,7 @@ class Llm(private val context: Context) {
         }
 
     fun cancel() {
+        gguf.cancel()
         loadJob?.cancel()
         runCatching { active?.cancelProcess() }
     }

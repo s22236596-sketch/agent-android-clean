@@ -19,6 +19,13 @@ const val FREE_STT_MODEL = "@cf/openai/whisper-large-v3-turbo"
 private const val MAX_TOOL_ROUNDS = 25
 private val ACCOUNT_ID = Regex("[0-9a-fA-F]{32}")
 
+private const val APP_NOTE = "(Automatic app check, not written by the user) "
+private const val CONTINUE_NOTE = APP_NOTE + "Your reply was cut off. Continue exactly where you stopped, without repeating."
+private const val ACT_NOTE = APP_NOTE + "You said you are doing it but called no tool, so nothing happened. Call the needed tool now, or say clearly that it is not done and why. Do not repeat your last message."
+private const val BAD_ARGS = "Tool arguments were not valid JSON (usually cut off because they were too long). Nothing was done. Call again with shorter content, splitting big files into several calls."
+
+class CloudHttpException(val code: Int, message: String) : IOException(message)
+
 fun isCloudAccountId(value: String) = ACCOUNT_ID.matches(value.trim())
 
 class CloudRequest(
@@ -40,6 +47,7 @@ class CloudAi(
     private val accountId: () -> String?,
     private val token: () -> String?,
     private val baseUrl: String = "https://api.cloudflare.com/client/v4",
+    private val retryDelayMs: Long = 2000,
 ) {
     @Volatile private var connection: HttpURLConnection? = null
 
@@ -52,13 +60,14 @@ class CloudAi(
     }
 
     private class Call(val id: String, val name: String, val arguments: String)
-    private class Turn(val text: String, val calls: List<Call>, val input: Int, val output: Int)
+    private class Turn(val text: String, val calls: List<Call>, val input: Int, val output: Int, val finish: String)
 
     fun generate(
         request: CloudRequest,
         run: ToolRun,
         isCancelled: () -> Boolean,
         onThought: () -> Unit,
+        onTurnEnd: () -> Unit = {},
         onText: (String) -> Unit,
     ) {
         val messages = JSONArray().put(message("system", request.system))
@@ -75,6 +84,9 @@ class CloudAi(
         var output = 0
         var streamMs = 0L
         var wroteText = false
+        var continued = 0
+        var nudged = 0
+        var glue = false // the next turn continues the same sentence
         for (round in 1..MAX_TOOL_ROUNDS) {
             if (isCancelled()) return
             val body = JSONObject()
@@ -92,8 +104,8 @@ class CloudAi(
 
             var startOfTurn = true
             val started = System.currentTimeMillis()
-            val turn = stream(body, isCancelled, onThought) { piece ->
-                if (startOfTurn && wroteText) onText("\n\n")
+            val turn = streamWithRetry(body, isCancelled, onThought) { piece ->
+                if (startOfTurn && wroteText && !glue) onText("\n\n")
                 startOfTurn = false
                 wroteText = true
                 onText(piece)
@@ -101,20 +113,39 @@ class CloudAi(
             streamMs += System.currentTimeMillis() - started
             input += turn.input
             output += turn.output
-            if (turn.calls.isEmpty() || isCancelled()) break
+            onTurnEnd()
+            glue = false
+            if (isCancelled()) break
+            if (turn.calls.isEmpty()) {
+                if (round >= MAX_TOOL_ROUNDS - 1) break
+                if (turn.text.isBlank()) {
+                    if (!wroteText && nudged++ < 2) continue
+                    break
+                }
+                val note = when {
+                    turn.finish == "length" && continued++ < 3 -> CONTINUE_NOTE.also { glue = true }
+                    tools.length() > 0 && nudged < 2 && promisesAction(turn.text) -> ACT_NOTE.also { nudged++ }
+                    else -> break
+                }
+                messages.put(message("assistant", turn.text)).put(message("user", note))
+                continue
+            }
+            // The server rejects the whole request (HTTP 400) if old arguments are not valid JSON.
+            val arguments = turn.calls.map { runCatching { JSONObject(it.arguments).toString() }.getOrNull() }
 
             messages.put(
                 JSONObject().put("role", "assistant").put("content", turn.text)
-                    .put("tool_calls", JSONArray(turn.calls.map {
-                        JSONObject().put("id", it.id).put("type", "function")
-                            .put("function", JSONObject().put("name", it.name).put("arguments", it.arguments))
+                    .put("tool_calls", JSONArray(turn.calls.mapIndexed { i, call ->
+                        JSONObject().put("id", call.id).put("type", "function")
+                            .put("function", JSONObject().put("name", call.name).put("arguments", arguments[i] ?: "{}"))
                     }))
             )
-            turn.calls.forEach { call ->
+            turn.calls.forEachIndexed { i, call ->
                 if (isCancelled()) return
                 val tool = request.tools.firstOrNull { it.name == call.name }
-                val result = tool?.execute(call.arguments, run)
+                var result = tool?.execute(call.arguments, run)
                     ?: JSONObject().put("error", "Unknown tool: ${call.name}").toString()
+                if (tool != null && arguments[i] == null) result = JSONObject().put("error", BAD_ARGS).toString()
                 messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", result))
             }
         }
@@ -177,7 +208,7 @@ class CloudAi(
             val code = c.responseCode
             if (code !in 200..299) {
                 val error = runCatching { c.errorStream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
-                throw IOException(explain(code, error))
+                throw CloudHttpException(code, explain(code, error))
             }
             return read(c)
         } finally {
@@ -200,6 +231,31 @@ class CloudAi(
         return "$hint (HTTP $code) ${Diag.redact(detail)}".trim()
     }
 
+    /** Retries a busy or dropped request only while nothing of that turn has arrived, so nothing repeats. */
+    private fun streamWithRetry(
+        body: JSONObject,
+        isCancelled: () -> Boolean,
+        onThought: () -> Unit,
+        onText: (String) -> Unit,
+    ): Turn {
+        var attempt = 0
+        while (true) {
+            var received = false
+            try {
+                return stream(body, isCancelled, onThought) { received = true; onText(it) }
+            } catch (e: IOException) {
+                val limit = when {
+                    e !is CloudHttpException -> 1
+                    e.code == 429 || e.code >= 500 -> 2
+                    else -> 0
+                }
+                if (received || isCancelled() || attempt++ >= limit) throw e
+                Diag.log("Free AI retry", e)
+                Thread.sleep(retryDelayMs * attempt)
+            }
+        }
+    }
+
     private fun stream(
         body: JSONObject,
         isCancelled: () -> Boolean,
@@ -211,6 +267,7 @@ class CloudAi(
         var input = 0
         var output = 0
         var finished = false
+        var finish = ""
         c.inputStream.bufferedReader().use { reader ->
             while (!isCancelled()) {
                 val line = reader.readLine() ?: break
@@ -226,7 +283,10 @@ class CloudAi(
                     output = it.optInt("completion_tokens", output)
                 }
                 val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: continue
-                if (choice.string("finish_reason").isNotEmpty()) finished = true
+                if (choice.string("finish_reason").isNotEmpty()) {
+                    finish = choice.string("finish_reason")
+                    finished = true
+                }
                 val delta = choice.optJSONObject("delta") ?: continue
                 if (delta.string("reasoning_content").isNotEmpty() || delta.string("reasoning").isNotEmpty()) onThought()
                 val piece = delta.string("content")
@@ -251,7 +311,7 @@ class CloudAi(
             if (s[1].isEmpty()) null
             else Call(s[0].toString().ifEmpty { "call_${System.nanoTime()}_$index" }, s[1].toString(), s[2].toString().ifBlank { "{}" })
         }
-        Turn(text.toString(), list, input, output)
+        Turn(text.toString(), list, input, output, finish)
     }
 
     /** optString turns JSON null into the text "null"; this does not. */

@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -70,7 +71,7 @@ object Md {
     }
 }
 
-private val INLINE = Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|(https?://[^\\s)\\]]+)")
+private val INLINE = Regex("`([^`]+)`|\\*\\*(.+?)\\*\\*|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|(https?://[^\\s)\\]]+)|(?<![\\w*])\\*(?![\\s*])([^*]+?)(?<![\\s*])\\*(?![\\w*])|(?<!\\w)_\\((.+?)\\)_(?!\\w)")
 private val LinkColor = Color(0xFF8AB4F8)
 
 fun styled(line: String): AnnotatedString = buildAnnotatedString {
@@ -81,11 +82,14 @@ fun styled(line: String): AnnotatedString = buildAnnotatedString {
     for (m in INLINE.findAll(line)) {
         append(line.substring(last, m.range.first))
         val g = m.groups
+        val italic = SpanStyle(fontStyle = FontStyle.Italic)
         when {
-            g[1] != null -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(g[1]!!.value) }
-            g[2] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFF3A3A3D))) { append(g[2]!!.value) }
+            g[1] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFF3A3A3D))) { append(g[1]!!.value) }
+            g[2] != null -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(styled(g[2]!!.value)) }
             g[3] != null -> link(g[3]!!.value, g[4]!!.value)
-            else -> link(g[5]!!.value, g[5]!!.value)
+            g[5] != null -> link(g[5]!!.value, g[5]!!.value)
+            g[6] != null -> withStyle(italic) { append(styled(g[6]!!.value)) }
+            else -> withStyle(italic) { append("("); append(styled(g[7]!!.value)); append(")") }
         }
         last = m.range.last + 1
     }

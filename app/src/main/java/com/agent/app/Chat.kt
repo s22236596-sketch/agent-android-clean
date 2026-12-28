@@ -95,15 +95,19 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
     val free = app.useFree
     val otherRunningChat = activeChats.firstOrNull { it != chatId }
 
-    // Follow the answer only while the user is already at the bottom.
+    // Follow the answer until the user scrolls up; follow again once they return to the bottom.
+    var follow by remember(chatId) { mutableStateOf(true) }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) follow = !list.canScrollForward
+        }
+    }
     LaunchedEffect(chatId, messages.size) {
+        follow = true
         if (messages.isNotEmpty()) list.scrollToItem(messages.lastIndex, Int.MAX_VALUE / 2)
     }
     LaunchedEffect(messages.lastOrNull()?.text, messages.lastOrNull()?.meta) {
-        val last = list.layoutInfo.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
-        if (last.index == messages.lastIndex && last.offset + last.size - list.layoutInfo.viewportEndOffset < 180) {
-            list.scrollToItem(messages.lastIndex, Int.MAX_VALUE / 2)
-        }
+        if (follow && !list.isScrollInProgress && messages.isNotEmpty()) list.scrollToItem(messages.lastIndex, Int.MAX_VALUE / 2)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -952,13 +956,37 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
     val sources = objects(meta.optJSONArray("sources"))
     val groups = objects(meta.optJSONArray("images"))
     val deliverables = objects(meta.optJSONArray("deliverables"))
-    val blocks = remember(m.text) { Md.parse(m.text) }
+    // Text and tool cards in the order they happened.
+    val segments = timeline(m.text, tools)
+    val blocks = remember(m.text, m.meta) { segments.map { s -> s.text?.let(Md::parse).orEmpty() } }
+    val allBlocks = blocks.flatten()
+    val commands = tools.filter { isCommandTool(it.optString("name")) }
+    val answerText = remember(m.text) { cleanModelText(m.text) }
     val streaming = m.status == Status.STREAMING
     val isThinking = meta.optBoolean("thinking")
     val phase = meta.optString("phase").ifBlank { null }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (tools.isNotEmpty()) ExecutionTimelineCard(tools, streaming, animate, isThinking)
+        // Each image group sits after the first block that talks about its subject.
+        val placed = groups.map { g ->
+            val words = g.optString("query").lowercase().split(' ').filter { it.length > 2 }
+            allBlocks.indexOfFirst { b -> b is Block.Prose && words.any { it in b.text.lowercase() } }.coerceAtLeast(0)
+        }
+        var shown = 0
+        segments.forEachIndexed { s, segment ->
+            if (segment.text == null) {
+                val first = segment.tools.first()
+                if (segment.tools.size == 1 && isCommandTool(first.optString("name"))) CommandCard(first, commands)
+                else ExecutionTimelineCard(segment.tools, streaming && s == segments.lastIndex, animate, isThinking && s == segments.lastIndex)
+            } else {
+                blocks[s].forEach { block ->
+                    BlockView(block)
+                    groups.forEachIndexed { g, group -> if (placed[g] == shown) Carousel(group) }
+                    shown++
+                }
+            }
+        }
+        if (allBlocks.isEmpty()) groups.forEach { Carousel(it) }
 
         // ChatGPT-style compact sources strip while searching or when done.
         if (sources.isNotEmpty()) {
@@ -970,17 +998,6 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
             DeliverablesBar(deliverables) { msg -> app.postNotice(msg, NoticeKind.INFO) }
         }
 
-        // Each image group sits after the first block that talks about its subject.
-        val placed = groups.map { g ->
-            val words = g.optString("query").lowercase().split(' ').filter { it.length > 2 }
-            blocks.indexOfFirst { b -> b is Block.Prose && words.any { it in b.text.lowercase() } }.coerceAtLeast(0)
-        }
-        blocks.forEachIndexed { i, block ->
-            BlockView(block)
-            groups.forEachIndexed { g, group -> if (placed[g] == i) Carousel(group) }
-        }
-        if (blocks.isEmpty()) groups.forEach { Carousel(it) }
-
         val note = when (m.status) {
             Status.QUEUED -> "Queue mein hai…"
             Status.STREAMING -> when {
@@ -989,6 +1006,7 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
                 tools.any { it.optString("state") == "running" } -> null
                 phase != null && m.text.isEmpty() -> phase
                 m.text.isEmpty() -> "Soch raha hai…"
+                segments.lastOrNull()?.text == null -> "Aage ka kaam soch raha hai…"
                 else -> null
             }
             Status.FAILED -> "Fail: ${m.error}"
@@ -1029,12 +1047,12 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
                 IconButton(
                     onClick = {
                         context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("AGENT", m.text))
+                            .setPrimaryClip(ClipData.newPlainText("AGENT", answerText))
                         app.postNotice("Answer copied", NoticeKind.SUCCESS)
                     },
                     modifier = Modifier.size(32.dp),
                 ) { Icon(Icons.Default.ContentCopy, "Copy", tint = Dim, modifier = Modifier.size(15.dp)) }
-                IconButton(onClick = { share(context, m.text) }, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { share(context, answerText) }, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Default.Share, "Share", tint = Dim, modifier = Modifier.size(15.dp))
                 }
                 IconButton(onClick = { app.generator.retry(m.id) }, modifier = Modifier.size(32.dp)) {

@@ -288,7 +288,7 @@ object WorkerTools {
             },
             AgentTool(
                 "run_shell",
-                "Execute a shell command in the chat's workspace directory. Captures stdout/stderr, exit code, and timing. Mutating commands require user approval.",
+                "Execute a command with the app's basic Android sh in the chat's workspace directory (no python, node, git or pkg: use termux_shell for those). Captures stdout/stderr, exit code, and timing. Mutating commands require user approval.",
                 listOf(
                     Param("command", "shell command to execute"),
                     Param("timeout_sec", "timeout in seconds (2-45, default 15)", required = false),

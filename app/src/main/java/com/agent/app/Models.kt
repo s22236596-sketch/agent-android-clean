@@ -58,7 +58,7 @@ class Models(private val context: Context) {
     }
 
     fun installed(): List<File> =
-        dir.listFiles { f -> f.isFile && f.name.endsWith(".litertlm") }?.sortedBy { it.name }.orEmpty()
+        dir.listFiles { f -> f.isFile && (f.name.endsWith(".litertlm") || f.name.endsWith(".gguf", true)) }?.sortedBy { it.name }.orEmpty()
 
     suspend fun refreshInstalled(): List<File> = withContext(Dispatchers.IO) {
         val list = installed()
@@ -208,8 +208,9 @@ class Models(private val context: Context) {
             }
         }
         val safe = File(name).name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        require(safe.endsWith(".litertlm", ignoreCase = true)) { "Sirf .litertlm file chalegi" }
-        val finalName = if (safe.endsWith(".litertlm")) safe else safe.dropLast(9) + ".litertlm"
+        val isGguf = safe.endsWith(".gguf", true)
+        require(isGguf || safe.endsWith(".litertlm")) { "Sirf .litertlm ya .gguf file chalegi" }
+        val finalName = safe
         val part = File(dir, "$finalName.part")
         val target = File(dir, finalName)
         if (total > 0) {
@@ -239,8 +240,8 @@ class Models(private val context: Context) {
                         }
                     }
                 }
-                require(headerBytes == header.size && String(header, Charsets.US_ASCII) == "LITERTLM") {
-                    "Ye valid LiteRT-LM model nahi hai"
+                require(headerBytes == header.size && String(header, Charsets.US_ASCII).let { if (isGguf) it.startsWith("GGUF") else it == "LITERTLM" }) {
+                    "Ye valid model nahi hai"
                 }
                 copied = headerBytes.toLong()
                 var lastEmit = 0L

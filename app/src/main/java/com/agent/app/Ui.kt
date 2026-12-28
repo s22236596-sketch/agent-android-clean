@@ -750,10 +750,10 @@ fun ExecutionTimelineCard(
                                     Text(arg, fontSize = 10.sp, color = Dim, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (expanded && st == "failed") {
-                                val detail = t.optString("detail")
+                            if (expanded) {
+                                val detail = (if (isShell) t.optString("shellOutput") else "").ifBlank { t.optString("detail") }
                                 if (detail.isNotBlank()) {
-                                    Text(detail.take(300), fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = AccentRed)
+                                    Text(detail.take(600), fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = if (st == "failed") AccentRed else Dim)
                                 }
                             }
                         }
@@ -784,6 +784,76 @@ fun ExecutionTimelineCard(
                     .setPrimaryClip(ClipData.newPlainText("Shell output", text))
             },
             onDismiss = { viewingShellIndex = null },
+        )
+    }
+}
+
+/** One command, shown where it ran, with its output. Tap the title for the full terminal. */
+@Composable
+fun CommandCard(t: JSONObject, history: List<JSONObject>) {
+    val context = LocalContext.current
+    var full by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf(false) }
+    val state = t.optString("state")
+    val running = state == "running"
+    val failed = state == "failed"
+    val exit = t.optInt("exitCode", if (failed) 1 else 0)
+    val command = t.optString("shellCommand").ifBlank { compactArgs(t.optString("args")) }
+    val output = t.optString("shellOutput").ifBlank { if (running) "" else t.optString("detail") }.trim()
+    val lines = output.lines()
+    val mono = FontFamily.Monospace
+
+    Surface(
+        color = Color(0xFF0E1210),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, if (failed) AccentRed.copy(alpha = 0.45f) else Line),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { sheet = true },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TermuxBadge(active = running, failed = failed, size = 18.dp)
+                Text(
+                    if (t.optString("name") == "run_shell") "App shell" else "Termux",
+                    fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFFEAF5ED), modifier = Modifier.weight(1f),
+                )
+                if (running) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = AccentBlue)
+                else Text("exit $exit", fontSize = 10.sp, fontFamily = mono, color = if (failed) AccentRed else AccentGreen)
+            }
+            Text(
+                "$ $command", fontSize = 11.sp, fontFamily = mono, color = AccentGreen,
+                maxLines = if (full) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
+            )
+            if (output.isNotEmpty()) SelectionContainer {
+                Text(
+                    if (full) output else lines.takeLast(8).joinToString("\n"),
+                    fontSize = 10.sp, fontFamily = mono, color = if (failed) Color(0xFFFFB4AB) else Color(0xFFCFD8D2),
+                    maxLines = if (full) Int.MAX_VALUE else 12, overflow = TextOverflow.Ellipsis,
+                )
+            } else if (!running) {
+                Text("(koi output nahi)", fontSize = 10.sp, color = Dim)
+            }
+            if (lines.size > 8 || output.length > 500 || command.length > 150) {
+                Text(
+                    if (full) "Kam dikhao" else "Poora output dikhao (${lines.size} lines)",
+                    fontSize = 11.sp, color = AccentBlue, modifier = Modifier.clickable { full = !full },
+                )
+            }
+        }
+    }
+
+    if (sheet) {
+        TermuxTerminalSheet(
+            shellEvents = history.ifEmpty { listOf(t) },
+            initialIndex = history.indexOfFirst { it === t }.coerceAtLeast(0),
+            onCopy = { text ->
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Shell output", text))
+            },
+            onDismiss = { sheet = false },
         )
     }
 }
