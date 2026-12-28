@@ -92,6 +92,7 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
     }
     val installedModels by app.models.installedFlow.collectAsState()
     val hasInstalledModel = installedModels.isNotEmpty()
+    val free = app.useFree
     val otherRunningChat = activeChats.firstOrNull { it != chatId }
 
     // Follow the answer only while the user is already at the bottom.
@@ -110,6 +111,9 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
             title = "AGENT",
             subtitle = {
                 val label = when {
+                    free && activeChats.isNotEmpty() && livePhase != null -> livePhase!!
+                    free && app.freeReady -> "$FREE_LABEL • $FREE_MODEL_LABEL • Online"
+                    free -> "$FREE_LABEL • Key daalo"
                     llm.loading -> llm.phase ?: "Loading ${llm.model?.substringBefore('.') ?: "model"}…"
                     activeChats.isNotEmpty() && livePhase != null -> livePhase!!
                     llm.model != null -> "${llm.model!!.substringBeforeLast('.').take(22)} • ${llm.backend} • ${llm.maxTokens / 1024}K"
@@ -118,11 +122,13 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
                 }
                 val color = when {
                     llm.loading || activeChats.isNotEmpty() -> AccentAmber
+                    free && app.freeReady -> AccentGreen
+                    free -> Dim
                     llm.model != null -> AccentGreen
                     else -> Dim
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (llm.model != null || llm.loading || activeChats.isNotEmpty()) {
+                    if ((free && app.freeReady) || llm.model != null || llm.loading || activeChats.isNotEmpty()) {
                         PulseDot(color, active = llm.loading || activeChats.isNotEmpty(), size = 5.dp)
                     }
                     Text(label, fontSize = 11.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -183,7 +189,8 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
 
         if (messages.isEmpty()) {
             EmptyChatState(
-                hasModel = hasInstalledModel,
+                hasModel = if (free) app.freeReady else hasInstalledModel,
+                free = free,
                 connectedMcp = connectedMcp,
                 onPrompt = { text -> app.drafts[chatId] = text },
                 onOpenSettings = { go(Screen.SETTINGS) },
@@ -303,7 +310,11 @@ fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit,
                 icon = Icons.Default.Settings,
                 tint = Color(0xFFD0D0DA),
                 title = "Settings",
-                subtitle = if (llm.model != null) "Model loaded • ${app.contextTokens / 1024}K ctx" else "Models & permissions",
+                subtitle = when {
+                    app.useFree -> "$FREE_LABEL • $FREE_MODEL_LABEL"
+                    llm.model != null -> "Model loaded • ${app.contextTokens / 1024}K ctx"
+                    else -> "Models & permissions"
+                },
                 badge = if (diagCount > 0) "${diagCount}" else null,
                 badgeColor = AccentRed,
                 onClick = { go(Screen.SETTINGS) },
@@ -315,6 +326,7 @@ fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit,
 @Composable
 private fun EmptyChatState(
     hasModel: Boolean,
+    free: Boolean,
     connectedMcp: Int,
     onPrompt: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -340,8 +352,12 @@ private fun EmptyChatState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            if (hasModel) "Offline local AI • Web search • Project ZIP • MCP & GitHub"
-            else "Pehle Settings se model download ya .litertlm import karo",
+            when {
+                free && hasModel -> "$FREE_LABEL (online) • Web search • Project ZIP • MCP & GitHub"
+                free -> "Pehle Settings me Cloudflare Account ID aur API token daalo"
+                hasModel -> "Offline local AI • Web search • Project ZIP • MCP & GitHub"
+                else -> "Pehle Settings se model download ya .litertlm import karo"
+            },
             fontSize = 13.sp,
             color = Dim,
         )
@@ -350,7 +366,7 @@ private fun EmptyChatState(
             Button(onClick = onOpenSettings, shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Models kholo")
+                Text(if (free) "Settings kholo" else "Models kholo")
             }
         } else {
             val suggestions = buildList {
@@ -723,6 +739,8 @@ private fun Composer(app: AgentApp, chatId: String, messages: List<Msg>, open: (
                     app.setBoolPref("thinking", it)
                 }
 
+                ProviderChips(app)
+
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1070,4 +1088,22 @@ private fun Carousel(group: JSONObject) {
         }
     }
     viewing?.let { WebImageViewer(it.optString("url"), it.optString("title"), it.optString("page")) { viewing = null } }
+}
+
+/** Local (offline) or Free AI (online); used in Settings and in the composer's tool sheet. */
+@Composable
+fun ProviderChips(app: AgentApp) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("AI", fontSize = 14.sp, modifier = Modifier.weight(1f))
+        FilterChip(
+            selected = !app.useFree,
+            onClick = { app.setProviderPref(PROVIDER_LOCAL) },
+            label = { Text("Local (offline)", fontSize = 12.sp) },
+        )
+        FilterChip(
+            selected = app.useFree,
+            onClick = { app.setProviderPref(PROVIDER_FREE) },
+            label = { Text(FREE_LABEL, fontSize = 12.sp) },
+        )
+    }
 }

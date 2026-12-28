@@ -21,6 +21,7 @@ data class AppNotice(val id: Long, val text: String, val kind: NoticeKind = Noti
 class AgentApp : Application() {
     lateinit var db: Db
     lateinit var llm: Llm
+    lateinit var cloud: CloudAi
     lateinit var models: Models
     lateinit var secrets: Secrets
     lateinit var approvals: Approvals
@@ -43,6 +44,9 @@ class AgentApp : Application() {
     var bgNotifications by mutableStateOf(true)
     var githubToolsEnabled by mutableStateOf(true)
     var selectedModel by mutableStateOf<String?>(null)
+    var provider by mutableStateOf(PROVIDER_LOCAL)
+    /** True when an account id and token are both saved for Free AI. */
+    var freeReady by mutableStateOf(false)
     var fontScale by mutableFloatStateOf(1f)
     var lineSpacing by mutableFloatStateOf(1.35f)
 
@@ -76,6 +80,8 @@ class AgentApp : Application() {
         bgNotifications = prefs.getBoolean("bgNotifications", true)
         githubToolsEnabled = prefs.getBoolean("githubTools", true)
         selectedModel = prefs.getString("model", null)
+        provider = prefs.getString("provider", null) ?: PROVIDER_LOCAL
+        freeReady = cloud.configured()
         fontScale = prefs.getFloat("fontScale", 1f)
         lineSpacing = prefs.getFloat("lineSpacing", 1.35f)
         Appearance.scale = fontScale
@@ -104,6 +110,29 @@ class AgentApp : Application() {
         syncPrefs()
     }
 
+    val useFree get() = provider == PROVIDER_FREE
+    val cloudAccountId get() = generator.prefs.getString("cfAccount", "").orEmpty()
+
+    /** Switching to Free AI also frees the RAM held by the local model. */
+    fun setProviderPref(value: String) {
+        generator.prefs.edit().putString("provider", value).apply()
+        syncPrefs()
+        if (value == PROVIDER_FREE && !generator.busy) llm.unloadAsync()
+    }
+
+    /** A blank token keeps the one already saved. The token is stored encrypted, never in the code. */
+    fun saveCloudKey(accountId: String, token: String) {
+        generator.prefs.edit().putString("cfAccount", accountId.trim()).apply()
+        if (token.isNotBlank()) secrets.put("cloudflare", token.trim())
+        syncPrefs()
+    }
+
+    fun clearCloudKey() {
+        generator.prefs.edit().remove("cfAccount").apply()
+        secrets.put("cloudflare", null)
+        syncPrefs()
+    }
+
     override fun onCreate() {
         super.onCreate()
         Diag.init(this)
@@ -126,6 +155,10 @@ class AgentApp : Application() {
         models = Models(this)
         secrets = Secrets(this)
         approvals = Approvals()
+        cloud = CloudAi(
+            accountId = { getSharedPreferences("settings", MODE_PRIVATE).getString("cfAccount", null) },
+            token = { secrets.get("cloudflare") },
+        )
         mcp = McpManager(this, secrets, approvals)
         generator = Generator(this)
         approvals.onRequest = { req ->

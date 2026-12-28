@@ -197,6 +197,69 @@ private fun Toggle(label: String, subtitle: String? = null, value: Boolean, chan
 @Composable
 private fun Small(text: String, color: Color = Dim) = Text(text, color = color, fontSize = 12.sp)
 
+@Composable
+private fun FreeAiSetup(app: AgentApp) {
+    val scope = rememberCoroutineScope()
+    var account by rememberSaveable { mutableStateOf(app.cloudAccountId) }
+    // Not saveable on purpose: the token must not end up in Android's saved instance state.
+    var token by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf("") }
+    var passed by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+
+    Small("$FREE_MODEL_LABEL • Cloudflare Workers AI • 10,000 neurons/day free. Internet chahiye.")
+    Small("Is mode me aapke messages, attached files aur tool results Cloudflare ko bheje jaate hain.", AccentAmber)
+    OutlinedTextField(
+        account,
+        { account = it.trim() },
+        label = { Text("Cloudflare Account ID") },
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Small("Cloudflare dashboard → Workers AI → Use REST API me milta hai (32 characters).")
+    OutlinedTextField(
+        token,
+        { token = it.trim() },
+        label = { Text(if (app.freeReady) "API token saved (badalne ke liye naya daalo)" else "API token") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(
+            enabled = !testing,
+            shape = RoundedCornerShape(10.dp),
+            onClick = {
+                passed = false
+                when {
+                    !isCloudAccountId(account) -> result = "Account ID 32 characters ka hota hai (0-9, a-f)"
+                    token.isBlank() && !app.freeReady -> result = "API token daalo"
+                    else -> {
+                        app.saveCloudKey(account, token)
+                        token = ""
+                        testing = true
+                        result = ""
+                        scope.launch {
+                            val test = withContext(Dispatchers.IO) { runCatching { app.cloud.test() } }
+                            testing = false
+                            passed = test.isSuccess
+                            result = test.fold({ "Free AI chal raha hai ✓" }, { it.message ?: "Test fail" })
+                        }
+                    }
+                }
+            },
+        ) { Text(if (testing) "Test ho raha hai…" else "Save & Test") }
+        if (app.freeReady) {
+            TextButton(onClick = { app.clearCloudKey(); account = ""; passed = false; result = "Key hata di" }) {
+                Text("Remove key", color = AccentRed)
+            }
+        }
+    }
+    if (result.isNotEmpty()) Small(result, if (passed) AccentGreen else AccentAmber)
+}
+
 private fun folderSize(f: File?): Long = f?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0
 
 @Composable
@@ -283,13 +346,16 @@ fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: 
                 "AI & Models",
                 badge = {
                     when {
+                        app.useFree && app.freeReady -> StatusPill(FREE_LABEL, AccentGreen, pulsing = true)
+                        app.useFree -> StatusPill("Key daalo", AccentAmber)
                         llm.loading -> StatusPill("Loading…", AccentAmber, pulsing = true)
                         llm.model != null -> StatusPill("${llm.backend} • Loaded", AccentGreen, pulsing = true)
                         else -> StatusPill("Unloaded", Dim)
                     }
                 },
             ) {
-                Small("Provider: Local LiteRT-LM (offline). Online providers excluded.")
+                ProviderChips(app)
+                if (app.useFree) FreeAiSetup(app) else {
 
                 // Live memory & model card.
                 Surface(color = SurfaceSoft, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Line)) {
@@ -559,6 +625,7 @@ fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: 
                             )
                         }
                     }
+                }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Effort default", fontSize = 14.sp, modifier = Modifier.weight(1f))

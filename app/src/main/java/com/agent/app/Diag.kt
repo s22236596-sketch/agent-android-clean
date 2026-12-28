@@ -13,7 +13,7 @@ object Diag {
     private var file: File? = null
     val count = MutableStateFlow(0)
     private val SECRET = Regex(
-        "(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_-]{12,}|Bearer\\s+\\S+|" +
+        "(cf(ut|at|k)_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_-]{12,}|Bearer\\s+\\S+|" +
             "(?i)(access_token|refresh_token|client_secret|token|api[_-]?key|secret|code)=[^&\\s\"']+)"
     )
 

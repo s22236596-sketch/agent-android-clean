@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +50,7 @@ class Generator(private val app: AgentApp) {
     val thinking get() = prefs.getBoolean("thinking", false)
     val effort get() = Effort.entries.firstOrNull { it.name == prefs.getString("effort", null) } ?: Effort.MEDIUM
     val contextTokens get() = prefs.getInt("contextTokens", 4096).coerceIn(4096, 32768)
+    private val useFree get() = prefs.getString("provider", null) == PROVIDER_FREE
 
     fun send(chatId: String, text: String, attachments: List<Att>) {
         app.db.add(chatId, "user", text, Status.DONE, attachments = attachments)
@@ -70,6 +72,7 @@ class Generator(private val app: AgentApp) {
         if (running == messageId) {
             app.approvals.cancelPending()
             app.llm.cancel()
+            app.cloud.cancel()
         }
         jobs[messageId]?.cancel()
     }
@@ -172,7 +175,7 @@ class Generator(private val app: AgentApp) {
         if (jobs.putIfAbsent(messageId, job) != null) return
         // A missing model fails immediately and does not need a foreground service.
         // Avoid starting a service that can be stopped before Android delivers onStartCommand.
-        if (app.models.installedFlow.value.isNotEmpty()) {
+        if (app.models.installedFlow.value.isNotEmpty() || (useFree && app.cloud.configured())) {
             runCatching { ContextCompat.startForegroundService(app, Intent(app, GenService::class.java)) }
                 .onFailure { Diag.log("foreground service", it) }
         }
@@ -257,18 +260,25 @@ class Generator(private val app: AgentApp) {
         running = messageId
         try {
             app.db.setAnswer(messageId, "", Status.STREAMING)
-            val model = app.models.refreshInstalled().let { list ->
-                list.firstOrNull { it.name == prefs.getString("model", null) } ?: list.firstOrNull()
-            } ?: error("Koi model nahi hai. Menu → Settings se download ya import karo.")
-            run.setPhase("Model load ho raha hai…")
-            updateLiveNotification("Model load ho raha hai…")
-            val ctxLimit = contextTokens
-            app.llm.load(model, prefs.getBoolean("gpu", true), ctxLimit)
+            // The provider is fixed for this answer, even if Settings changes while it runs.
+            val free = useFree
             val effort = effort
-            val actualCtx = app.llm.state.value.maxTokens
+            var actualCtx = 0
+            if (free) {
+                check(app.cloud.configured()) { "Free AI set nahi hai. Menu → Settings → AI & Models me Account ID aur API token daalo." }
+                check(online()) { "Free AI ko internet chahiye. Internet on karo ya Settings me Local model chuno." }
+            } else {
+                val model = app.models.refreshInstalled().let { list ->
+                    list.firstOrNull { it.name == prefs.getString("model", null) } ?: list.firstOrNull()
+                } ?: error("Koi model nahi hai. Menu → Settings se download ya import karo.")
+                run.setPhase("Model load ho raha hai…")
+                updateLiveNotification("Model load ho raha hai…")
+                app.llm.load(model, prefs.getBoolean("gpu", true), contextTokens)
+                actualCtx = app.llm.state.value.maxTokens
+            }
 
             // Scale history & attachment char budget with actual loaded context window.
-            val scaleFactor = (actualCtx / 4096f).coerceIn(1f, 6f)
+            val scaleFactor = if (free) 6f else (actualCtx / 4096f).coerceIn(1f, 6f)
             var budget = (effort.history * scaleFactor).toInt().coerceAtMost(32_000)
             val history = all.take(userIndex)
                 .filter { it.status == Status.DONE && it.text.isNotBlank() }
@@ -280,6 +290,7 @@ class Generator(private val app: AgentApp) {
             val prompt = StringBuilder()
             val images = mutableListOf<String>()
             val audio = mutableListOf<String>()
+            var spoken = false
             // Current turn attachments are extracted; previous-turn ZIPs/files are referenced via compact index (no re-loading!).
             val isCurrentTurnFiles = user.attachments.isNotEmpty()
             val withFiles = if (isCurrentTurnFiles) user else all.take(userIndex).lastOrNull { it.attachments.isNotEmpty() }
@@ -310,14 +321,23 @@ class Generator(private val app: AgentApp) {
                     val event = run.start("read_file", a.name)
                     val x = Files.extract(app, a, maxOf(1500, fileBudgetTotal / attachments.size), query = user.text)
                     images += x.images
-                    audio += x.audio?.let(::listOf).orEmpty()
+                    if (free && x.audio != null) {
+                        // Free AI's chat model reads text, so voice notes are transcribed first.
+                        run.setPhase("Voice note sun raha hai…")
+                        val said = app.cloud.transcribe(File(x.audio))
+                        check(said.isNotBlank()) { "Voice note me koi awaaz samajh nahi aayi" }
+                        spoken = true
+                        prompt.append("Transcript of voice note \"${a.name}\":\n```\n${said}\n```\n")
+                    } else {
+                        audio += x.audio?.let(::listOf).orEmpty()
+                    }
                     if (x.text.isNotBlank()) {
                         app.db.saveIndexedFile(answer.chatId, a.path, sig, x.text.take(400))
                         prompt.append("Content of attached file \"${a.name}\":\n```\n${x.text}\n```\n")
                     }
                     x.note?.let { prompt.append("Note about \"${a.name}\": $it\n") }
                     val state = app.llm.state.value
-                    val blind = (x.images.isNotEmpty() && !state.vision) || (x.audio != null && !state.audio)
+                    val blind = !free && ((x.images.isNotEmpty() && !state.vision) || (x.audio != null && !state.audio))
                     if (blind) prompt.append("The current model cannot see or hear \"${a.name}\". Say so.\n")
                     run.finish(event, !blind && (x.text.isNotBlank() || x.images.isNotEmpty() || x.audio != null), x.note ?: if (blind) "Model is file ko nahi samajh sakta" else "Padh liya")
                 } else {
@@ -327,7 +347,13 @@ class Generator(private val app: AgentApp) {
                     prompt.append("\n")
                 }
             }
-            prompt.append(user.text.ifBlank { if (audio.isNotEmpty()) "Is audio ko suno aur jawab do." else "Is file ke baare mein batao." })
+            prompt.append(user.text.ifBlank {
+                when {
+                    spoken -> "Voice note me jo kaha gaya hai, uska jawab do."
+                    audio.isNotEmpty() -> "Is audio ko suno aur jawab do."
+                    else -> "Is file ke baare mein batao."
+                }
+            })
 
             run.setPhase("Tools & skills tayyar ho rahe hain…")
             val tools = tools(answer.chatId, workspace, attachments)
@@ -339,6 +365,7 @@ class Generator(private val app: AgentApp) {
             val system = buildString {
                 append("You are AGENT, an autonomous general-purpose AI worker running on the user's phone. Today is $today. ")
                 append("Reply in the user's language. Use Markdown, and fenced blocks for code. ")
+                if (free) append("You are the Free AI option ($FREE_MODEL_LABEL, cloud). Your tools still run on the user's phone. ")
                 append("You have a persistent per-chat workspace with tools: create_file, edit_file, read_workspace_file, list_workspace_files, package_zip, run_shell, use_skill, check_environment, save_memory, recall_memory, run_tests, build_project. ")
                 append("When building apps, websites, or code, actually create real files in the workspace using create_file/edit_file, test them, and package deliverables with package_zip. ")
                 append("If a local build or permission is blocked, call check_environment and try alternative routes (like GitHub Actions via github_trigger_workflow/github_artifacts) or clearly explain the blocker & solution and ask approval. ")
@@ -369,14 +396,11 @@ class Generator(private val app: AgentApp) {
             while (true) {
                 attempt++
                 try {
-                    app.llm.generate(
-                        Llm.Request(history, prompt.toString(), images.take(4), audio.take(1), system, tools, thinking, effort),
-                        run,
-                        onThought = {
-                            run.setThinking(true)
-                            run.setPhase("Soch raha hai…", notify = false)
-                        },
-                    ) { piece ->
+                    val onThought = {
+                        run.setThinking(true)
+                        run.setPhase("Soch raha hai…", notify = false)
+                    }
+                    val onPiece: (String) -> Unit = { piece ->
                         if (piece.isNotEmpty()) {
                             if (!startedText) {
                                 startedText = true
@@ -392,11 +416,28 @@ class Generator(private val app: AgentApp) {
                             app.db.setAnswer(messageId, out.toString(), Status.STREAMING, meta = run.json())
                         }
                     }
+                    if (free) {
+                        val job = currentCoroutineContext()[Job]
+                        // Cloud models can write long files, so they get more room than the phone model.
+                        val maxOutput = effort.maxOutput * 3 + if (thinking) effort.thinkingBudget else 0
+                        app.cloud.generate(
+                            CloudRequest(
+                                history.map { it.role to it.text }, prompt.toString(), images.take(4),
+                                system, tools, thinking, maxOutput,
+                            ),
+                            run, { job?.isActive == false }, onThought, onPiece,
+                        )
+                    } else {
+                        app.llm.generate(
+                            Llm.Request(history, prompt.toString(), images.take(4), audio.take(1), system, tools, thinking, effort),
+                            run, onThought = onThought, onText = onPiece,
+                        )
+                    }
                     break
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    if (attempt >= 2 || startedText || t is OutOfMemoryError) throw t
+                    if (free || attempt >= 2 || startedText || t is OutOfMemoryError) throw t
                     Diag.log("generation retry", t)
                     run.setPhase("Recover kar raha hai (retry)…")
                 }
@@ -405,7 +446,8 @@ class Generator(private val app: AgentApp) {
             run.setThinking(false, notify = false)
             run.setPhase(null, notify = false)
             val finalText = out.toString()
-            app.db.setAnswer(messageId, finalText, Status.DONE, backend = app.llm.state.value.backend, meta = run.json())
+            val backend = if (free) FREE_LABEL else app.llm.state.value.backend
+            app.db.setAnswer(messageId, finalText, Status.DONE, backend = backend, meta = run.json())
             if (!app.isForeground) {
                 notifyAlert(answer.chatId, "AGENT ka jawab ready hai", finalText.replace(Regex("[#*`]+"), "").trim().ifBlank { "Jawab complete ho gaya." })
             }
@@ -415,6 +457,12 @@ class Generator(private val app: AgentApp) {
             app.db.setAnswer(messageId, out.toString(), Status.CANCELLED, meta = run.json())
             throw e
         } catch (t: Throwable) {
+            if (!currentCoroutineContext().isActive) {
+                run.setThinking(false, notify = false)
+                run.setPhase(null, notify = false)
+                app.db.setAnswer(messageId, out.toString(), Status.CANCELLED, meta = run.json())
+                throw CancellationException("stopped")
+            }
             Diag.log("generation", t)
             run.setThinking(false, notify = false)
             run.setPhase(null, notify = false)

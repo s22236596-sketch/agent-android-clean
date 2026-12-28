@@ -1,8 +1,9 @@
 # AGENT
 
-Offline Android assistant (Kotlin, Jetpack Compose, LiteRT-LM). GitHub Actions builds the APK and runs unit + emulator smoke tests (`Actions → Build APK → artifact AGENT-debug-apk`).
+Android assistant (Kotlin, Jetpack Compose): offline with LiteRT-LM, or online with Free AI. GitHub Actions builds the APK and runs unit + emulator smoke tests (`Actions → Build APK → artifact AGENT-debug-apk`).
 
 ## Included
+- **Free AI (optional, online)**: Gemma 4 26B on Cloudflare Workers AI with the same tools, photos, thinking and effort levels as the local model; voice notes are transcribed with Whisper. Enter your Account ID and API token in Settings (the token is encrypted with Android Keystore and never stored in this repo). Messages, attachments and tool results are sent to Cloudflare in this mode.
 - **Persistent chats** with live background generation service, ongoing status notification, answer-ready/error alerts, and approval Allow/Deny notification actions.
 - **Local LiteRT-LM models**: catalog downloads with SHA-256 verification & progress bar, `.litertlm` import with live progress bar, per-model Load / Unload / Delete (with confirmation), GPU with CPU fallback, and configurable **context window (4K / 8K / 16K / 32K)** with automatic 4K fallback.
 - **Thinking & Effort levels** (`Low`, `Medium`, `Max`) with reactive quick-toggle chips in the composer synced with Settings.
@@ -14,4 +15,4 @@ Offline Android assistant (Kotlin, Jetpack Compose, LiteRT-LM). GitHub Actions b
 - **Polished UI/UX & Permissions**: animated screen transitions, menu card with live badges, Add/Tools bottom sheet, pulsing status dots, thinking wave, interactive permission & battery-optimization controls, and diagnostics log with secret redaction.
 
 ## Not included
-Online AI providers, legacy `.doc` files, on-device code execution, audio track of videos.
+Legacy `.doc` files, on-device code execution, audio track of videos.
