@@ -447,7 +447,7 @@ class McpManager(context: Context, private val secrets: Secrets, private val app
                 ) { args, _ ->
                     // Read the setting now: "always allow" may have been chosen during this very reply.
                     val allowed = servers.value.firstOrNull { it.id == server.id }?.autoAllow ?: server.autoAllow
-                    val risky = remote.contains("delete") || isDestructive(args)
+                    val risky = remote.contains("delete") || isDestructive(args.optString("command"))
                     check(
                         (allowed && !risky) || approvals.ask(
                             "MCP tool chalayein?",
