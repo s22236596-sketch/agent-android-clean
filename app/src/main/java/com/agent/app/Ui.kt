@@ -1231,9 +1231,12 @@ fun ApprovalDialogCard(approval: Approval, onAlways: (() -> Unit)? = null, onAns
                         Text("Allow", fontWeight = FontWeight.SemiBold)
                     }
                 }
+                if (approval.remembers) {
+                    Text("Allow karne par yahi request dobara nahi poochegi", fontSize = 12.sp, color = Dim)
+                }
                 if (onAlways != null) {
                     TextButton(onClick = onAlways, modifier = Modifier.fillMaxWidth()) {
-                        Text("Hamesha allow karo (dobara mat poocho)", color = AccentGreen, fontSize = 13.sp)
+                        Text(if (approval.category == "MCP Tool") "Is server ke saare tools hamesha allow karo" else "Saari commands hamesha allow karo", color = AccentGreen, fontSize = 13.sp)
                     }
                 }
             }

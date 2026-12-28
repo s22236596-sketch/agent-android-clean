@@ -9,8 +9,6 @@ import java.net.URL
 import java.util.Base64
 import kotlin.concurrent.thread
 
-const val PROVIDER_LOCAL = "local"
-const val PROVIDER_FREE = "free"
 const val FREE_LABEL = "Free AI"
 const val FREE_MODEL = "@cf/google/gemma-4-26b-a4b-it"
 const val FREE_STT_MODEL = "@cf/openai/whisper-large-v3-turbo"
@@ -48,7 +46,7 @@ class CloudRequest(
 
 /**
  * Free AI provider: Cloudflare Workers AI (OpenAI-compatible chat completions).
- * Tools run on the phone exactly as with the local model; only the model itself is remote.
+ * Tools run on the phone; only the model itself is remote.
  */
 class CloudAi(
     private val accountId: () -> String?,
@@ -301,13 +299,14 @@ class CloudAi(
                 return stream(body, session, run, isCancelled, onThought) { received = true; onText(it) }
             } catch (e: IOException) {
                 val limit = when {
+                    e is java.net.UnknownHostException -> 3 // network switching needs a little longer
                     e !is CloudHttpException -> 1
                     e.busy -> 2
                     else -> 0 // a used-up daily quota or a wrong key will not fix itself
                 }
                 if (received || isCancelled() || attempt++ >= limit) throw e
                 Diag.log("Free AI retry", e)
-                run.setPhase("Server busy, dobara try ($attempt/$limit)…")
+                run.setPhase((if (e is CloudHttpException) "Server busy" else "Network dikkat") + ", dobara try ($attempt/$limit)…")
                 Thread.sleep(retryDelayMs * attempt * attempt)
             }
         }

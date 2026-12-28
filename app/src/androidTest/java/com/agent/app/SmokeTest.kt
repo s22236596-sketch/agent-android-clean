@@ -56,7 +56,7 @@ class SmokeTest {
         compose.onNodeWithText("Available tools").assertExists()
     }
 
-    @Test fun sendWithoutModelFailsVisiblyAndChatsStaySeparate() {
+    @Test fun sendWithoutKeyFailsVisiblyAndChatsStaySeparate() {
         open("New Chat")
         compose.onNode(hasSetTextAction()).performTextInput("alpha question")
         compose.onNodeWithContentDescription("Send").performClick()
@@ -67,7 +67,7 @@ class SmokeTest {
         val messages = app.db.messages(chat.id)
         assertEquals(2, messages.size)
         assertEquals(Status.FAILED, messages[1].status)
-        assertTrue(messages[1].error!!.contains("model"))
+        assertTrue(messages[1].error!!.contains("Free AI"))
     }
 
     @Test fun databaseRecoversInterruptedAnswers() {

@@ -1,11 +1,10 @@
 # AGENT
 
-Android assistant (Kotlin, Jetpack Compose): offline with LiteRT-LM, or online with Free AI. GitHub Actions builds the APK and runs unit + emulator smoke tests (`Actions → Build APK → artifact AGENT-debug-apk`).
+Android assistant (Kotlin, Jetpack Compose): online with Free AI (Cloudflare Workers AI). GitHub Actions builds the APK and runs unit + emulator smoke tests (`Actions → Build APK → artifact AGENT-debug-apk`).
 
 ## Included
-- **Free AI (optional, online)**: Gemma 4 26B on Cloudflare Workers AI with the same tools, photos, thinking and effort levels as the local model; voice notes are transcribed with Whisper. Enter your Account ID and API token in Settings (the token is encrypted with Android Keystore and never stored in this repo). Messages, attachments and tool results are sent to Cloudflare in this mode.
+- **Free AI (online)**: Gemma 4 26B on Cloudflare Workers AI with the same tools, photos, thinking and effort levels; voice notes are transcribed with Whisper. Enter your Account ID and API token in Settings (the token is encrypted with Android Keystore and never stored in this repo). Messages, attachments and tool results are sent to Cloudflare.
 - **Persistent chats** with live background generation service, ongoing status notification, answer-ready/error alerts, and approval Allow/Deny notification actions.
-- **Local LiteRT-LM models**: catalog downloads with SHA-256 verification & progress bar, `.litertlm` import with live progress bar, per-model Load / Unload / Delete (with confirmation), GPU with CPU fallback, and configurable **context window (4K / 8K / 16K / 32K)** with automatic 4K fallback.
 - **Thinking & Effort levels** (`Low`, `Medium`, `Max`) with reactive quick-toggle chips in the composer synced with Settings.
 - **Multimodal & Smart Project ZIP**: photo, camera, video frames, audio, PDF, DOCX, text, and **smart Project ZIP** indexing (skips `node_modules/`, `build/`, `.git/`, lock/minified files, query-aware ranking, plus offline `zip_list`, `zip_search`, and `zip_read` tools).
 - **Voice notes** with live waveform recording bar (bounded shutdown, thread-safe PCM).

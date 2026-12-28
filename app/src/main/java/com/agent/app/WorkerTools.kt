@@ -277,7 +277,11 @@ object WorkerTools {
                 ),
             ) { a, run ->
                 val name = a.optString("name").ifBlank { "project-source.zip" }
-                val zip = workspace.packageZip(name, a.optString("filter"))
+                val zip = try {
+                    workspace.packageZip(name, a.optString("filter"))
+                } catch (e: IllegalArgumentException) {
+                    error("${e.message}. Files made with termux_shell are not in the app workspace; they are in Termux ~/agent-ws/${workspace.root.name}. Zip them there with termux_shell (pkg install zip), or create the files with create_file.")
+                }
                 run.addDeliverable("zip", zip.name, zip.absolutePath, zip.length())
                 JSONObject()
                     .put("status", "packaged")

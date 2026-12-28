@@ -2,7 +2,6 @@ package com.agent.app
 
 import android.app.Activity
 import android.app.Application
-import android.content.ComponentCallbacks2
 import android.net.Uri
 import android.os.Bundle
 import androidx.compose.runtime.getValue
@@ -20,9 +19,7 @@ data class AppNotice(val id: Long, val text: String, val kind: NoticeKind = Noti
 
 class AgentApp : Application() {
     lateinit var db: Db
-    lateinit var llm: Llm
     lateinit var cloud: CloudAi
-    lateinit var models: Models
     lateinit var secrets: Secrets
     lateinit var approvals: Approvals
     lateinit var mcp: McpManager
@@ -37,14 +34,10 @@ class AgentApp : Application() {
     var webEnabled by mutableStateOf(false)
     var thinkingEnabled by mutableStateOf(false)
     var effortLevel by mutableStateOf(Effort.MEDIUM)
-    var contextTokens by mutableIntStateOf(4096)
     var animationsEnabled by mutableStateOf(true)
     var showTokens by mutableStateOf(true)
-    var gpuEnabled by mutableStateOf(true)
     var bgNotifications by mutableStateOf(true)
     var githubToolsEnabled by mutableStateOf(true)
-    var selectedModel by mutableStateOf<String?>(null)
-    var provider by mutableStateOf(PROVIDER_LOCAL)
     /** True when an account id and token are both saved for Free AI. */
     var freeReady by mutableStateOf(false)
     var freeModelId by mutableStateOf(FREE_MODEL)
@@ -78,14 +71,10 @@ class AgentApp : Application() {
         webEnabled = prefs.getBoolean("web", false)
         thinkingEnabled = prefs.getBoolean("thinking", false)
         effortLevel = Effort.entries.firstOrNull { it.name == prefs.getString("effort", null) } ?: Effort.MEDIUM
-        contextTokens = prefs.getInt("contextTokens", 4096).coerceIn(4096, 32768)
         animationsEnabled = prefs.getBoolean("animations", true)
         showTokens = prefs.getBoolean("showTokens", true)
-        gpuEnabled = prefs.getBoolean("gpu", true)
         bgNotifications = prefs.getBoolean("bgNotifications", true)
         githubToolsEnabled = prefs.getBoolean("githubTools", true)
-        selectedModel = prefs.getString("model", null)
-        provider = prefs.getString("provider", null) ?: PROVIDER_LOCAL
         freeReady = cloud.configured()
         freeModelId = freeModel(prefs.getString("freeModel", null)).id
         allowCommands = prefs.getBoolean("allowCommands", false)
@@ -111,13 +100,6 @@ class AgentApp : Application() {
         syncPrefs()
     }
 
-    fun setModelPref(name: String?) {
-        generator.prefs.edit().apply {
-            if (name == null) remove("model") else putString("model", name)
-        }.apply()
-        syncPrefs()
-    }
-
     fun setFreeModel(id: String) {
         generator.prefs.edit().putString("freeModel", id).apply()
         syncPrefs()
@@ -130,16 +112,7 @@ class AgentApp : Application() {
         prefs.edit().putLong("neuronDay", quotaDay()).putInt("neurons", before + count).apply()
         neuronsUsed = before + count
     }
-
-    val useFree get() = provider == PROVIDER_FREE
     val cloudAccountId get() = generator.prefs.getString("cfAccount", "").orEmpty()
-
-    /** Switching to Free AI also frees the RAM held by the local model. */
-    fun setProviderPref(value: String) {
-        generator.prefs.edit().putString("provider", value).apply()
-        syncPrefs()
-        if (value == PROVIDER_FREE && !generator.busy) llm.unloadAsync()
-    }
 
     /** A blank token keeps the one already saved. The token is stored encrypted, never in the code. */
     fun saveCloudKey(accountId: String, token: String) {
@@ -172,10 +145,13 @@ class AgentApp : Application() {
             override fun onActivityDestroyed(a: Activity) {}
         })
         db = Db(this).also { it.recover() }
-        llm = Llm(this)
-        models = Models(this)
         secrets = Secrets(this)
-        approvals = Approvals()
+        val allowedStore = getSharedPreferences("approvals", MODE_PRIVATE)
+        approvals = Approvals(
+            remembered = { allowedStore.getStringSet("ok", null).orEmpty() },
+            remember = { allowedStore.edit().putStringSet("ok", allowedStore.getStringSet("ok", null).orEmpty() + it).apply() },
+            forget = { allowedStore.edit().clear().apply() },
+        )
         cloud = CloudAi(
             accountId = { getSharedPreferences("settings", MODE_PRIVATE).getString("cfAccount", null) },
             token = { secrets.get("cloudflare") },
@@ -191,9 +167,4 @@ class AgentApp : Application() {
         syncPrefs()
     }
 
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        // Free the model only when the app is far in the background; active generation holds a foreground service.
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && !generator.busy) llm.unloadAsync()
-    }
 }
