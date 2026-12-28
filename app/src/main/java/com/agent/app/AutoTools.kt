@@ -8,6 +8,12 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import kotlin.concurrent.thread
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.util.UUID
@@ -87,3 +93,39 @@ fun isLooping(s: CharSequence): Boolean {
     val unit = tail.takeLast(80)
     return unit.any(Char::isLetter) && tail.split(unit).size > 3
 }
+
+/** Serves one chat workspace on localhost only. */
+object Preview {
+    private var server: ServerSocket? = null
+    @Volatile private var root: File? = null
+
+    @Synchronized
+    fun start(dir: File): String {
+        root = dir.canonicalFile
+        val s = server ?: ServerSocket(0, 20, InetAddress.getByName("127.0.0.1")).also { s ->
+            server = s
+            thread(isDaemon = true) { while (true) { val c = s.accept(); thread { runCatching { handle(c) } } } }
+        }
+        return "http://127.0.0.1:${s.localPort}/"
+    }
+
+    private fun handle(c: Socket) = c.use {
+        c.soTimeout = 3000
+        val line = c.getInputStream().bufferedReader().readLine() ?: return@use
+        val path = URLDecoder.decode(line.split(" ").getOrElse(1) { "/" }.substringBefore('?'), "UTF-8").trimStart('/')
+        val base = root ?: return@use
+        val f = File(base, path.ifEmpty { "index.html" }).canonicalFile
+        val ok = f.path.startsWith(base.path + File.separator) && f.isFile
+        val body = if (ok) f.readBytes() else "Not found".toByteArray()
+        val type = mapOf("html" to "text/html", "css" to "text/css", "js" to "application/javascript",
+            "svg" to "image/svg+xml", "png" to "image/png", "jpg" to "image/jpeg")[f.extension.lowercase()] ?: "text/plain"
+        val head = "HTTP/1.1 ${if (ok) "200 OK" else "404 Not Found"}\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        c.getOutputStream().apply { write(head.toByteArray()); write(body); flush() }
+    }
+}
+
+fun previewTool(workspace: ProjectWorkspace) =
+    AgentTool("serve_website", "Start the workspace website (index.html) and return a link for the user.", listOf<Param>()) { _, _ ->
+        check(File(workspace.root, "index.html").isFile) { "index.html is missing in the workspace" }
+        "Link: " + Preview.start(workspace.root)
+    }
