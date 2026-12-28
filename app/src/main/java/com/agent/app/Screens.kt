@@ -279,73 +279,29 @@ private fun folderSize(f: File?): Long = f?.walkTopDown()?.filter { it.isFile }?
 fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: () -> Unit) {
     val context = LocalContext.current
     val prefs = app.generator.prefs
-    val llm by app.llm.state.collectAsState()
-    val importProg by app.models.importProgress.collectAsState()
     val diagCount by Diag.count.collectAsState()
     val scope = rememberCoroutineScope()
     var tick by remember { mutableIntStateOf(0) }
-    var status by remember { mutableStateOf("") }
-    var verifying by remember { mutableStateOf(false) }
     var diagnostics by remember { mutableStateOf(false) }
     var wipe by remember { mutableStateOf(false) }
-    var deletingModel by remember { mutableStateOf<File?>(null) }
 
-    val installed by app.models.installedFlow.collectAsState()
-    val selected = app.selectedModel ?: installed.firstOrNull()?.name
-    var freeMb by remember { mutableLongStateOf(0L) }
-    var totalMb by remember { mutableLongStateOf(1L) }
-    var dlProgress by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
-    var dlFraction by remember { mutableStateOf<Map<String, Float?>>(emptyMap()) }
     var storageInfo by remember { mutableStateOf("Calculating…") }
-
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            status = "Import background mein shuru ho raha hai…"
-            app.models.importInBackground(uri) { result ->
-                val msg = result.fold(
-                    onSuccess = { it },
-                    onFailure = { err -> err.message ?: "Import cancelled/failed" },
-                )
-                val kind = when {
-                    result.isSuccess -> NoticeKind.SUCCESS
-                    msg.contains("cancel", true) -> NoticeKind.INFO
-                    else -> NoticeKind.ERROR
-                }
-                app.postNotice(msg, kind)
-                scope.launch(Dispatchers.Main) {
-                    status = msg
-                    tick++
-                }
-            }
-        }
-    }
 
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
 
+    // Permission and battery rows are read again after a visit to Android settings.
     LaunchedEffect(Unit) {
-        totalMb = withContext(Dispatchers.IO) { app.llm.totalMb().coerceAtLeast(1L) }
-        app.models.refreshInstalled()
         while (true) {
-            val snapshot = withContext(Dispatchers.IO) {
-                val mem = app.llm.availableMb()
-                val prog = CATALOG.associate { it.file to app.models.progress(it) }
-                val frac = CATALOG.associate { it.file to app.models.progressFraction(it) }
-                Triple(mem, prog, frac)
-            }
-            freeMb = snapshot.first
-            dlProgress = snapshot.second
-            dlFraction = snapshot.third
             delay(2000)
             tick++
         }
     }
 
-    LaunchedEffect(installed.size, tick / 4) {
+    LaunchedEffect(tick / 4) {
         storageInfo = withContext(Dispatchers.IO) {
-            "Models: ${sizeText(folderSize(app.models.dir))}\n" +
-                "Attachments: ${sizeText(folderSize(Files.dir(context)))}\n" +
+            "Attachments: ${sizeText(folderSize(Files.dir(context)))}\n" +
                 "Cache: ${sizeText(folderSize(context.cacheDir))}\n" +
                 "Free space: ${sizeText(context.filesDir.usableSpace)}"
         }
@@ -358,288 +314,11 @@ fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: 
             Section(
                 "AI & Models",
                 badge = {
-                    when {
-                        app.useFree && app.freeReady -> StatusPill(FREE_LABEL, AccentGreen, pulsing = true)
-                        app.useFree -> StatusPill("Key daalo", AccentAmber)
-                        llm.loading -> StatusPill("Loading…", AccentAmber, pulsing = true)
-                        llm.model != null -> StatusPill("${llm.backend} • Loaded", AccentGreen, pulsing = true)
-                        else -> StatusPill("Unloaded", Dim)
-                    }
+                    if (app.freeReady) StatusPill(FREE_LABEL, AccentGreen, pulsing = true)
+                    else StatusPill("Key daalo", AccentAmber)
                 },
             ) {
-                ProviderChips(app)
-                if (app.useFree) FreeAiSetup(app) else {
-
-                // Live memory & model card.
-                Surface(color = SurfaceSoft, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Line)) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            when {
-                                llm.loading -> llm.phase ?: "Loading ${llm.model ?: "model"}…"
-                                llm.model != null -> llm.model!!
-                                else -> "No model loaded in RAM"
-                            },
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        if (llm.loading) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = AccentAmber, trackColor = SurfaceHigh)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { app.llm.cancelLoad() }) {
-                                    Icon(Icons.Default.Close, null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Cancel load", fontSize = 12.sp)
-                                }
-                            }
-                        } else if (llm.model != null) {
-                            Small(
-                                "Backend: ${llm.backend} • Context: ${llm.maxTokens / 1024}K • " +
-                                    "Photo: ${if (llm.vision) "ON" else "OFF"} • Audio: ${if (llm.audio) "ON" else "OFF"} • Model ~${llm.usedMb} MB"
-                            )
-                        }
-                        llm.note?.let { Small(it, AccentAmber) }
-                        val usedFrac = if (totalMb > 1L) ((totalMb - freeMb).toFloat() / totalMb).coerceIn(0f, 1f) else 0f
-                        LinearProgressIndicator(
-                            progress = { usedFrac },
-                            modifier = Modifier.fillMaxWidth().height(5.dp),
-                            color = if (freeMb in 1..999) AccentRed else AccentBlue,
-                            trackColor = SurfaceHigh,
-                        )
-                        Small(if (totalMb > 1L) "RAM free: $freeMb MB / $totalMb MB" else "Checking RAM…")
-                    }
-                }
-
-                // Live import progress bar for .litertlm files.
-                importProg?.let { p ->
-                    Surface(color = AccentBlue.copy(alpha = 0.12f), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.35f))) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Importing ${p.name}…", fontSize = 13.sp, color = AccentBlue, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { app.models.cancelImport() }) {
-                                    Text("Cancel", fontSize = 12.sp, color = AccentRed)
-                                }
-                            }
-                            if (p.fraction >= 0f) {
-                                LinearProgressIndicator(progress = { p.fraction }, modifier = Modifier.fillMaxWidth(), color = AccentBlue, trackColor = SurfaceHigh)
-                                Small("${(p.fraction * 100).toInt()}% • ${sizeText(p.copied)} / ${sizeText(p.total)}")
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = AccentBlue, trackColor = SurfaceHigh)
-                                Small("Copied ${sizeText(p.copied)}")
-                            }
-                        }
-                    }
-                }
-
-                // Installed model cards with explicit Load / Unload / Delete options!
-                installed.forEach { file ->
-                    val isSelected = file.name == selected
-                    val isLoaded = llm.model == file.name && !llm.loading
-                    val isLoadingThis = llm.model == file.name && llm.loading
-                    val isImported = remember(file.name, installed.size) { app.models.isImported(file) }
-                    val fileSize = remember(file.name, installed.size) { file.length() }
-                    Surface(
-                        color = if (isLoaded) AccentGreen.copy(alpha = 0.08f) else SurfaceSoft,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, if (isLoaded) AccentGreen.copy(alpha = 0.45f) else if (isSelected) Color(0xFF555562) else Line),
-                    ) {
-                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(
-                                    selected = isSelected,
-                                    enabled = !llm.loading,
-                                    onClick = {
-                                        app.setModelPref(file.name)
-                                        if (!app.generator.busy && llm.model != null && llm.model != file.name) {
-                                            app.llm.unloadAsync()
-                                            app.postNotice("Switched to ${file.name}", NoticeKind.INFO)
-                                        }
-                                        tick++
-                                    },
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(file.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Small("${sizeText(fileSize)} • ${if (isImported) "Imported" else "Catalog"}")
-                                        if (isLoaded) StatusPill("LOADED", AccentGreen, pulsing = true)
-                                        else if (isLoadingThis) StatusPill("LOADING", AccentAmber, pulsing = true)
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (isLoaded) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (app.generator.busy) {
-                                                app.postNotice("Jawab chal raha hai, pehle stop karo", NoticeKind.WARNING)
-                                            } else {
-                                                app.llm.unloadAsync {
-                                                    app.postNotice("${file.name} unloaded from RAM", NoticeKind.INFO)
-                                                }
-                                                tick++
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(vertical = 6.dp),
-                                    ) {
-                                        Icon(Icons.Default.Eject, null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("Unload", fontSize = 12.sp)
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        enabled = !llm.loading && !app.generator.busy,
-                                        onClick = {
-                                            app.setModelPref(file.name)
-                                            status = "Background mein load ho raha hai…"
-                                            app.llm.loadInBackground(file, app.gpuEnabled, app.contextTokens) { result ->
-                                                val msg = result.fold(
-                                                    onSuccess = { s -> "Loaded (${s.backend}, ${s.maxTokens / 1024}K)" },
-                                                    onFailure = { err -> err.message ?: "Load fail" },
-                                                )
-                                                val kind = when {
-                                                    result.isSuccess -> NoticeKind.SUCCESS
-                                                    msg.contains("cancel", true) -> NoticeKind.INFO
-                                                    else -> NoticeKind.ERROR
-                                                }
-                                                app.postNotice(msg, kind)
-                                                scope.launch(Dispatchers.Main) {
-                                                    status = msg
-                                                    tick++
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(vertical = 6.dp),
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(if (isLoadingThis) "Loading…" else "Load", fontSize = 12.sp)
-                                    }
-                                }
-                                OutlinedButton(
-                                    enabled = !isLoadingThis,
-                                    onClick = {
-                                        if (app.generator.busy && llm.model == file.name) {
-                                            app.postNotice("Model abhi chal raha hai, pehle stop karo", NoticeKind.WARNING)
-                                        } else {
-                                            deletingModel = file
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.45f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Icon(Icons.Default.Delete, "Delete model", tint = AccentRed, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Delete", fontSize = 12.sp, color = AccentRed)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Catalog downloads with progress bars.
-                CATALOG.filter { spec -> installed.none { it.name == spec.file } }.forEach { spec ->
-                    val progress = dlProgress[spec.file]
-                    val frac = dlFraction[spec.file]
-                    Surface(color = SurfaceSoft, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Line)) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(spec.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                    Small("${spec.sizeLabel} • ${spec.capabilities}")
-                                }
-                            }
-                            if (progress != null && progress != "ready-to-verify" && frac != null) {
-                                LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth(), color = AccentBlue, trackColor = SurfaceHigh)
-                            }
-                            if (progress != null) Small(progress, if (progress.startsWith("failed")) AccentRed else AccentBlue)
-                            when (progress) {
-                                null -> Button(onClick = { scope.launch(Dispatchers.IO) { app.models.download(spec) }; tick++ }, shape = RoundedCornerShape(10.dp)) {
-                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Download")
-                                }
-                                "ready-to-verify" -> Button(
-                                    enabled = !verifying,
-                                    shape = RoundedCornerShape(10.dp),
-                                    onClick = {
-                                        verifying = true
-                                        scope.launch {
-                                            status = "SHA-256 checksum check ho raha hai…"
-                                            status = runCatching { app.models.verify(spec) }.getOrElse { "Verify failed: ${it.message}" }
-                                            app.postNotice(status, if (status.contains("verified", true)) NoticeKind.SUCCESS else NoticeKind.WARNING)
-                                            verifying = false
-                                            tick++
-                                        }
-                                    },
-                                ) { Text("Verify & install") }
-                                else -> OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { app.models.cancel(spec) }; tick++ }, shape = RoundedCornerShape(10.dp)) { Text("Cancel") }
-                            }
-                        }
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        enabled = importProg == null,
-                        onClick = { importer.launch(arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Icon(Icons.Default.FileUpload, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Import")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (app.generator.busy) app.postNotice("Jawab chal raha hai", NoticeKind.WARNING)
-                            else {
-                                app.llm.unloadAsync {
-                                    app.postNotice("RAM se model unload ho gaya", NoticeKind.INFO)
-                                }
-                                tick++
-                            }
-                        },
-                        enabled = llm.model != null && !llm.loading,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Icon(Icons.Default.Eject, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Unload")
-                    }
-                }
-
-                if (status.isNotEmpty()) Small(status, AccentBlue)
-
-                HorizontalDivider(color = Line.copy(alpha = 0.6f))
-                Toggle("GPU try karo", "Fail ho ya RAM kam ho to automatic CPU fallback", app.gpuEnabled) {
-                    app.setBoolPref("gpu", it)
-                    if (!app.generator.busy && !llm.loading) app.llm.unloadAsync()
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Context window (Project ZIP / long chat)", fontSize = 14.sp)
-                    Small("4K safe hai. 8K–16K zyada RAM leta hai (8–12 GB phones ke liye best). Fail hone par auto 4K fallback.")
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CONTEXT_OPTIONS.forEach { tokens ->
-                            FilterChip(
-                                selected = app.contextTokens == tokens,
-                                onClick = {
-                                    app.setIntPref("contextTokens", tokens)
-                                    if (!app.generator.busy && !llm.loading && llm.model != null && llm.maxTokens != tokens) {
-                                        app.llm.unloadAsync()
-                                        app.postNotice("Context ${tokens / 1024}K set — next turn reload hoga", NoticeKind.INFO)
-                                    }
-                                },
-                                label = { Text("${tokens / 1024}K") },
-                            )
-                        }
-                    }
-                }
-                }
+                FreeAiSetup(app)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Effort default", fontSize = 14.sp, modifier = Modifier.weight(1f))
                     Effort.entries.forEach { e ->
@@ -727,16 +406,25 @@ fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: 
                 OutlinedButton(
                     onClick = {
                         if (app.generator.busy) app.postNotice("Jawab chal raha hai", NoticeKind.WARNING)
-                        else {
-                            app.llm.unloadAsync {
-                                runCatching { context.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
-                                app.postNotice("Cache cleared", NoticeKind.SUCCESS)
-                                tick++
-                            }
+                        else scope.launch(Dispatchers.IO) {
+                            runCatching { context.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                            app.postNotice("Cache cleared", NoticeKind.SUCCESS)
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
                 ) { Text("Clear cache") }
+                // Files left by the removed offline provider. They are deleted only when asked.
+                val oldModels = File(context.getExternalFilesDir(null), "models")
+                val oldSize = remember(tick / 4) { folderSize(oldModels) }
+                if (oldSize > 0) OutlinedButton(
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            oldModels.deleteRecursively()
+                            app.postNotice("Purane offline models delete ho gaye", NoticeKind.SUCCESS)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) { Text("Purane offline models hatao (${sizeText(oldSize)})", color = AccentRed) }
             }
         }
 
@@ -788,23 +476,6 @@ fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: 
             ) {
                 OutlinedButton({ diagnostics = true }, shape = RoundedCornerShape(10.dp)) { Text("Error log dekho") }
             }
-        }
-    }
-
-    deletingModel?.let { file ->
-        Confirm("Delete model?", "${file.name} (${sizeText(file.length())}) permanently delete ho jayega.", { deletingModel = null }) {
-            val finishDelete: () -> Unit = {
-                scope.launch {
-                    val ok = app.models.deleteAsync(file)
-                    if (app.selectedModel == file.name) {
-                        app.setModelPref(app.models.installedFlow.value.firstOrNull()?.name)
-                    }
-                    app.postNotice(if (ok) "Deleted ${file.name}" else "Delete failed", if (ok) NoticeKind.INFO else NoticeKind.ERROR)
-                    tick++
-                }
-            }
-            if (llm.model == file.name) app.llm.unloadAsync(finishDelete)
-            else finishDelete()
         }
     }
 

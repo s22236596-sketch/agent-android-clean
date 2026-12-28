@@ -9,8 +9,6 @@ import java.net.URL
 import java.util.Base64
 import kotlin.concurrent.thread
 
-const val PROVIDER_LOCAL = "local"
-const val PROVIDER_FREE = "free"
 const val FREE_LABEL = "Free AI"
 const val FREE_MODEL = "@cf/google/gemma-4-26b-a4b-it"
 const val FREE_STT_MODEL = "@cf/openai/whisper-large-v3-turbo"
@@ -48,7 +46,7 @@ class CloudRequest(
 
 /**
  * Free AI provider: Cloudflare Workers AI (OpenAI-compatible chat completions).
- * Tools run on the phone exactly as with the local model; only the model itself is remote.
+ * Tools run on the phone; only the model itself is remote.
  */
 class CloudAi(
     private val accountId: () -> String?,

@@ -4,6 +4,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class Effort(val label: String, val thinkingBudget: Int, val maxOutput: Int, val results: Int, val history: Int) {
+    LOW("Low", 256, 768, 3, 4000),
+    MEDIUM("Medium", 1024, 1536, 5, 6000),
+    MAX("Max", 2048, 3072, 8, 8000),
+}
+
 /** Workers AI models with tool calling that the free plan can use (checked Dec 2026). */
 class FreeModel(
     val id: String,

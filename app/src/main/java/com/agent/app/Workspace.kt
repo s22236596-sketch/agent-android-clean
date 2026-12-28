@@ -260,8 +260,10 @@ data class EnvironmentReport(
 
 object EnvironmentInspector {
     fun inspect(app: AgentApp): EnvironmentReport {
-        val availRam = app.llm.availableMb()
-        val totalRam = app.llm.totalMb()
+        val memory = android.app.ActivityManager.MemoryInfo()
+        app.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(memory)
+        val availRam = memory.availMem / 1_000_000
+        val totalRam = memory.totalMem / 1_000_000
         val stat = StatFs(app.filesDir.absolutePath)
         val freeStorageMb = (stat.availableBytes / 1_000_000L).coerceAtLeast(0L)
         val totalStorageMb = (stat.totalBytes / 1_000_000L).coerceAtLeast(0L)
@@ -290,7 +292,7 @@ object EnvironmentInspector {
                 add(EnvBlocker("RAM", "Low free RAM ($availRam MB)", "Close background apps or switch context window to 4K in Settings."))
             }
             if (freeStorageMb < 500L) {
-                add(EnvBlocker("Storage", "Low free storage ($freeStorageMb MB)", "Free up space before downloading models or building large archives."))
+                add(EnvBlocker("Storage", "Low free storage ($freeStorageMb MB)", "Free up space before building large archives."))
             }
             if (!online) {
                 add(EnvBlocker("Network", "Device is offline", "Enable Wi-Fi/Mobile Data for web search, GitHub Actions, or remote MCP servers."))

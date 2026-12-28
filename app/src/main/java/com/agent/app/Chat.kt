@@ -75,7 +75,6 @@ fun openAppSettings(context: Context) {
 @Composable
 fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Screen) -> Unit) {
     val version by app.db.version.collectAsState()
-    val llm by app.llm.state.collectAsState()
     val mcpStates by app.mcp.states.collectAsState()
     val mcpServers by app.mcp.servers.collectAsState()
     val activeChats by app.generator.activeChats.collectAsState()
@@ -90,9 +89,6 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
     val connectedMcp = remember(mcpStates, mcpServers) {
         mcpServers.count { it.enabled && mcpStates[it.id]?.phase == McpStatus.CONNECTED }
     }
-    val installedModels by app.models.installedFlow.collectAsState()
-    val hasInstalledModel = installedModels.isNotEmpty()
-    val free = app.useFree
     val otherRunningChat = activeChats.firstOrNull { it != chatId }
 
     // Follow the answer until the user scrolls up; follow again once they return to the bottom.
@@ -115,25 +111,18 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
             title = "AGENT",
             subtitle = {
                 val label = when {
-                    free && activeChats.isNotEmpty() && livePhase != null -> livePhase!!
-                    free && app.freeReady -> "$FREE_LABEL • ${freeModel(app.freeModelId).label} • Online"
-                    free -> "$FREE_LABEL • Key daalo"
-                    llm.loading -> llm.phase ?: "Loading ${llm.model?.substringBefore('.') ?: "model"}…"
                     activeChats.isNotEmpty() && livePhase != null -> livePhase!!
-                    llm.model != null -> "${llm.model!!.substringBeforeLast('.').take(22)} • ${llm.backend} • ${llm.maxTokens / 1024}K"
-                    hasInstalledModel -> "Model ready (tap send)"
-                    else -> "Offline • No model"
+                    app.freeReady -> "$FREE_LABEL • ${freeModel(app.freeModelId).label} • Online"
+                    else -> "$FREE_LABEL • Key daalo"
                 }
                 val color = when {
-                    llm.loading || activeChats.isNotEmpty() -> AccentAmber
-                    free && app.freeReady -> AccentGreen
-                    free -> Dim
-                    llm.model != null -> AccentGreen
+                    activeChats.isNotEmpty() -> AccentAmber
+                    app.freeReady -> AccentGreen
                     else -> Dim
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if ((free && app.freeReady) || llm.model != null || llm.loading || activeChats.isNotEmpty()) {
-                        PulseDot(color, active = llm.loading || activeChats.isNotEmpty(), size = 5.dp)
+                    if (app.freeReady || activeChats.isNotEmpty()) {
+                        PulseDot(color, active = activeChats.isNotEmpty(), size = 5.dp)
                     }
                     Text(label, fontSize = 11.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -193,8 +182,7 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
 
         if (messages.isEmpty()) {
             EmptyChatState(
-                hasModel = if (free) app.freeReady else hasInstalledModel,
-                free = free,
+                hasModel = app.freeReady,
                 connectedMcp = connectedMcp,
                 onPrompt = { text -> app.drafts[chatId] = text },
                 onOpenSettings = { go(Screen.SETTINGS) },
@@ -210,7 +198,7 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
             ) {
                 items(messages, key = { it.id }) { m ->
                     Box(if (animate) Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)) else Modifier) {
-                        MessageItem(app, m, llm, animate) { viewing = it }
+                        MessageItem(app, m, animate) { viewing = it }
                     }
                 }
             }
@@ -265,7 +253,6 @@ private fun MenuCardItem(
 @Composable
 fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit, back: () -> Unit) {
     val version by app.db.version.collectAsState()
-    val llm by app.llm.state.collectAsState()
     val mcpStates by app.mcp.states.collectAsState()
     val mcpServers by app.mcp.servers.collectAsState()
     val activeChats by app.generator.activeChats.collectAsState()
@@ -315,9 +302,8 @@ fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit,
                 tint = Color(0xFFD0D0DA),
                 title = "Settings",
                 subtitle = when {
-                    app.useFree -> "$FREE_LABEL • ${freeModel(app.freeModelId).label}"
-                    llm.model != null -> "Model loaded • ${app.contextTokens / 1024}K ctx"
-                    else -> "Models & permissions"
+                    app.freeReady -> "$FREE_LABEL • ${freeModel(app.freeModelId).label}"
+                    else -> "AI key & permissions"
                 },
                 badge = if (diagCount > 0) "${diagCount}" else null,
                 badgeColor = AccentRed,
@@ -330,7 +316,6 @@ fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit,
 @Composable
 private fun EmptyChatState(
     hasModel: Boolean,
-    free: Boolean,
     connectedMcp: Int,
     onPrompt: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -350,17 +335,15 @@ private fun EmptyChatState(
         }
         Spacer(Modifier.height(14.dp))
         Text(
-            if (hasModel) "Kya help chahiye?" else "Model setup karo",
+            if (hasModel) "Kya help chahiye?" else "AI setup karo",
             fontSize = 20.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(6.dp))
         Text(
             when {
-                free && hasModel -> "$FREE_LABEL (online) • Web search • Project ZIP • MCP & GitHub"
-                free -> "Pehle Settings me Cloudflare Account ID aur API token daalo"
-                hasModel -> "Offline local AI • Web search • Project ZIP • MCP & GitHub"
-                else -> "Pehle Settings se model download ya .litertlm import karo"
+                hasModel -> "$FREE_LABEL (online) • Web search • Project ZIP • MCP & GitHub"
+                else -> "Pehle Settings me Cloudflare Account ID aur API token daalo"
             },
             fontSize = 13.sp,
             color = Dim,
@@ -370,7 +353,7 @@ private fun EmptyChatState(
             Button(onClick = onOpenSettings, shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (free) "Settings kholo" else "Models kholo")
+                Text("Settings kholo")
             }
         } else {
             val suggestions = buildList {
@@ -743,8 +726,6 @@ private fun Composer(app: AgentApp, chatId: String, messages: List<Msg>, open: (
                     app.setBoolPref("thinking", it)
                 }
 
-                ProviderChips(app)
-
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -931,7 +912,7 @@ private fun RecordingBar(recorder: Recorder, cancel: () -> Unit, stop: () -> Uni
 private fun objects(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { a.getJSONObject(it) }
 
 @Composable
-private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, view: (Att) -> Unit) {
+private fun MessageItem(app: AgentApp, m: Msg, animate: Boolean, view: (Att) -> Unit) {
     val context = LocalContext.current
     if (m.role == "user") {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1005,7 +986,6 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
         val note = when (m.status) {
             Status.QUEUED -> "Queue mein hai…"
             Status.STREAMING -> when {
-                llm.loading -> llm.phase ?: "Model load ho raha hai…"
                 approval != null -> "Aapki permission ka intezar hai…"
                 thoughtLive -> null // the thinking card already shows it
                 else -> phase ?: "Thinking…"
@@ -1110,24 +1090,6 @@ private fun Carousel(group: JSONObject) {
         }
     }
     viewing?.let { WebImageViewer(it.optString("url"), it.optString("title"), it.optString("page")) { viewing = null } }
-}
-
-/** Local (offline) or Free AI (online); used in Settings and in the composer's tool sheet. */
-@Composable
-fun ProviderChips(app: AgentApp) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("AI", fontSize = 14.sp, modifier = Modifier.weight(1f))
-        FilterChip(
-            selected = !app.useFree,
-            onClick = { app.setProviderPref(PROVIDER_LOCAL) },
-            label = { Text("Local (offline)", fontSize = 12.sp) },
-        )
-        FilterChip(
-            selected = app.useFree,
-            onClick = { app.setProviderPref(PROVIDER_FREE) },
-            label = { Text(FREE_LABEL, fontSize = 12.sp) },
-        )
-    }
 }
 
 /** One icon per kind of live status. */

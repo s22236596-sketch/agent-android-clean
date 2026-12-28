@@ -15,7 +15,6 @@ import java.net.Socket
 import java.net.URLDecoder
 import kotlin.concurrent.thread
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -91,28 +90,6 @@ fun allowCommand(app: AgentApp, title: String, command: String, source: String):
         onAlways = if (risky) null else ({ app.setBoolPref("allowCommands", true) }),
         rememberAs = if (risky) null else "cmd\n$source\n$command",
     )
-}
-
-private val callBlock = Regex("(?s)(?:```(?:json|tool_call)?|<tool_call>)\\s*(\\{.*?\\})\\s*(?:```|</tool_call>)")
-private val callName = Regex("\"(?:tool_name|name)\"\\s*:\\s*\"(\\w+)\"")
-
-/** Models without native tool calling print the call as text. Approvals still apply. */
-fun runTextToolCalls(text: String, tools: List<AgentTool>, run: ToolRun): String? =
-    callBlock.findAll(text).mapNotNull { m ->
-        val raw = m.groupValues[1]
-        val tool = tools.firstOrNull { it.name == callName.find(raw)?.groupValues?.get(1) } ?: return@mapNotNull null
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return@mapNotNull "${tool.name}: invalid JSON, send one valid object"
-        val args = json.optJSONObject("parameters") ?: json.optJSONObject("arguments") ?: json
-        "${tool.name}: " + tool.execute(args.toString(), run).take(1500)
-    }.take(5).toList().takeIf { it.isNotEmpty() }?.joinToString("\n")
-
-fun isLooping(s: CharSequence): Boolean {
-    if (s.length < 300) return false
-    val tail = s.takeLast(800).toString()
-    val words = tail.replace("*", "").split(Regex("\\s+")).filter { it.isNotEmpty() }.takeLast(40)
-    if (words.size == 40 && words.toSet().size <= 3 && words.any { w -> w.any(Char::isLetter) }) return true
-    val unit = tail.takeLast(80)
-    return unit.any(Char::isLetter) && tail.split(unit).size > 3
 }
 
 /** Serves one chat workspace on localhost only. */
