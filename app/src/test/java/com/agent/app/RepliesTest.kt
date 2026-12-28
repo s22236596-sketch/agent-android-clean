@@ -21,6 +21,38 @@ class RepliesTest {
         assertEquals("Step\n\nNext", cleanModelText("Step\n<|channel>thought\nplan<channel|>\nNext"))
     }
 
+    @Test fun thoughtsAreKeptApartFromTheAnswer() {
+        var thought = ""
+        val out = StringBuilder()
+        val f = ThoughtFilter({ thought += it }) { out.append(it) }
+        listOf("<|channel>thought pl", "an<chan", "nel|>done").forEach(f::feed)
+        f.endTurn()
+        assertEquals(" plan", thought)
+        assertEquals("done", out.toString())
+
+        val run = ToolRun()
+        run.position = { 0 }
+        run.addThought("first ")
+        run.addThought("idea")
+        run.endThought()
+        assertFalse(run.hasEvents)
+        val meta = run.json()
+        val saved = JSONObject(meta).getJSONArray("tools").getJSONObject(0)
+        assertEquals("first idea", saved.getString("text"))
+        assertEquals("done", saved.getString("state"))
+        assertEquals("", actionLog(listOf(meta)))
+        assertEquals(listOf(null, "answer"), timeline("answer", listOf(saved)).map { it.text })
+    }
+
+    @Test fun onlyDestructiveCommandsStayGuarded() {
+        assertTrue(isDestructive("cd /sdcard && rm -rf Download"))
+        assertTrue(isDestructive("git push origin main --force"))
+        assertFalse(isDestructive("ls -R ~ && rm notes.tmp"))
+        assertFalse(isDestructive("git push origin unified"))
+        val clipped = clipOutput("A".repeat(3000) + "B".repeat(5000))
+        assertTrue(clipped.startsWith("AAAA") && clipped.endsWith("BBBB") && "cut here" in clipped)
+    }
+
     @Test fun toolsSitWhereTheyRan() {
         fun tool(name: String, at: Int) = JSONObject().put("name", name).put("at", at)
         val parts = timeline("one two three", listOf(tool("termux_shell", 3), tool("create_file", 7), tool("read_workspace_file", 7)))

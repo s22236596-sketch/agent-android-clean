@@ -10,8 +10,8 @@ android {
         applicationId = "com.agent.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.5.1"
         // x86_64 is only added for the CI emulator tests.
         ndk { abiFilters += if (project.hasProperty("emulator")) listOf("x86_64") else listOf("arm64-v8a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

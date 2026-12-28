@@ -207,7 +207,20 @@ private fun FreeAiSetup(app: AgentApp) {
     var passed by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
 
-    Small("$FREE_MODEL_LABEL • Cloudflare Workers AI • 10,000 neurons/day free. Internet chahiye.")
+    Small("Cloudflare Workers AI • 10,000 neurons/day free (saare models ka ek hi quota). Internet chahiye.")
+    FREE_MODELS.forEach { m ->
+        Row(
+            Modifier.fillMaxWidth().clickable { app.setFreeModel(m.id) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = app.freeModelId == m.id, onClick = { app.setFreeModel(m.id) })
+            Column(Modifier.weight(1f)) {
+                Text(m.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Small(m.note)
+            }
+        }
+    }
+    Small("Aaj is app se lagbhag ${app.neuronsUsed} neurons lage. Free quota ${resetTimeText()} par reset hoga.")
     Small("Is mode me aapke messages, attached files aur tool results Cloudflare ko bheje jaate hain.", AccentAmber)
     OutlinedTextField(
         account,
@@ -670,6 +683,9 @@ fun SettingsScreen(app: AgentApp, chatId: String, open: (String) -> Unit, back: 
             Section("Chat & Background") {
                 Toggle("Thinking mode", "Reply se pehle reasoning enabled", app.thinkingEnabled) { app.setBoolPref("thinking", it) }
                 Toggle("Token count dikhao", "tok/s & backend pill on replies", app.showTokens) { app.setBoolPref("showTokens", it) }
+                Toggle("Commands bina pooche chalao", "Termux aur app shell. Delete wali command phir bhi poochegi", app.allowCommands) {
+                    app.setBoolPref("allowCommands", it)
+                }
                 Toggle("Background notifications", "Answer ready, errors aur approvals notify karo", app.bgNotifications) {
                     app.setBoolPref("bgNotifications", it)
                 }

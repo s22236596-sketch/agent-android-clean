@@ -18,6 +18,8 @@ class Approval(
     val answer: CompletableDeferred<Boolean>,
     val category: String = "Permission",
     val source: String = "AGENT",
+    /** Present when the user may choose "always allow" for this kind of request. */
+    val onAlways: (() -> Unit)? = null,
 )
 
 /** Asks the user before anything that changes data outside the app. No answer means no. */
@@ -26,8 +28,10 @@ class Approvals {
     var onRequest: ((Approval) -> Unit)? = null
     var onCleared: (() -> Unit)? = null
 
-    fun resolve(allow: Boolean) {
-        pending.value?.answer?.complete(allow)
+    fun resolve(allow: Boolean, always: Boolean = false) {
+        val request = pending.value ?: return
+        if (allow && always) runCatching { request.onAlways?.invoke() }
+        request.answer.complete(allow)
     }
 
     fun cancelPending() {
@@ -35,8 +39,14 @@ class Approvals {
     }
 
     @Synchronized
-    fun ask(title: String, detail: String, category: String = "Action", source: String = "AGENT"): Boolean {
-        val request = Approval(title, detail.take(1800), CompletableDeferred(), category, source)
+    fun ask(
+        title: String,
+        detail: String,
+        category: String = "Action",
+        source: String = "AGENT",
+        onAlways: (() -> Unit)? = null,
+    ): Boolean {
+        val request = Approval(title, detail.take(1800), CompletableDeferred(), category, source, onAlways)
         pending.value = request
         runCatching { onRequest?.invoke(request) }
         val ok = runBlocking { withTimeoutOrNull(120_000) { request.answer.await() } } == true
@@ -435,12 +445,19 @@ class McpManager(context: Context, private val secrets: Secrets, private val app
                     "${server.name}: ${t.optString("description").take(300)}",
                     t.optJSONObject("inputSchema") ?: AgentTool.schemaOf(emptyList()),
                 ) { args, _ ->
+                    // Read the setting now: "always allow" may have been chosen during this very reply.
+                    val allowed = servers.value.firstOrNull { it.id == server.id }?.autoAllow ?: server.autoAllow
+                    val risky = remote.contains("delete") || isDestructive(args)
                     check(
-                        server.autoAllow || approvals.ask(
+                        (allowed && !risky) || approvals.ask(
                             "MCP tool chalayein?",
                             "$remote\n\n$args",
                             category = "MCP Tool",
                             source = server.name,
+                            onAlways = if (risky) null else ({
+                                servers.value.firstOrNull { it.id == server.id }?.let { update(it.copy(autoAllow = true)) }
+                                Unit
+                            }),
                         )
                     ) { "User ne mana kar diya" }
                     updateState(server.id, "call $remote")

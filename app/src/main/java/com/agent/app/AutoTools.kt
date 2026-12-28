@@ -21,11 +21,15 @@ fun termuxTool(app: AgentApp, ws: ProjectWorkspace) = AgentTool(
     listOf(Param("command", "bash command")),
 ) { a, _ ->
     val command = a.getString("command")
-    if (!app.approvals.ask("Termux command", command, "Shell")) return@AgentTool "User denied the command"
+    if (!allowCommand(app, "Termux command", command, "Termux")) return@AgentTool "User denied the command"
     var size = 0L
+    // A file is copied again only after the app changed it, so edits made inside Termux survive.
     val sync = ws.root.walkTopDown().filter { it.isFile && '\'' !in it.path }.takeWhile { size += it.length(); size < 150_000 }.joinToString("") {
         val rel = it.relativeTo(ws.root).path
-        "mkdir -p \"$(dirname './$rel')\"; echo ${Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)} | base64 -d > './$rel'\n"
+        val stamp = "${it.lastModified()}-${it.length()}"
+        "s='./.agent-sync/$rel'; if [ ! -f './$rel' ] || [ \"\$(cat \"\$s\" 2>/dev/null)\" != '$stamp' ]; then " +
+            "mkdir -p \"\$(dirname './$rel')\" \"\$(dirname \"\$s\")\"; " +
+            "echo ${Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)} | base64 -d > './$rel'; echo '$stamp' > \"\$s\"; fi\n"
     }
     val script = "mkdir -p ~/agent-ws/${ws.root.name} && cd ~/agent-ws/${ws.root.name} || exit 1\n$sync$command\n"
     val action = "com.agent.app.TERMUX." + UUID.randomUUID()
@@ -46,10 +50,20 @@ fun termuxTool(app: AgentApp, ws: ProjectWorkspace) = AgentTool(
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", reply)
         ) ?: error("Termux nahi mila")
         val b = queue.poll(120, TimeUnit.SECONDS) ?: error("Timeout: lambe kaam ko nohup se background mein chalao")
-        "exit ${b.getInt("exitCode", -1)}\n${b.getString("stdout").orEmpty().takeLast(4000)}\n${b.getString("stderr").orEmpty().takeLast(1200)}\n${b.getString("errmsg").orEmpty()}"
+        "exit ${b.getInt("exitCode", -1)}\n${b.getString("stdout").orEmpty().let { clipOutput(it) }}\n${clipOutput(b.getString("stderr").orEmpty(), 300, 800)}\n${b.getString("errmsg").orEmpty()}"
     } finally {
         app.unregisterReceiver(receiver)
     }
+}
+
+/** Asks before a command unless the user chose "always allow"; destructive commands always ask. */
+fun allowCommand(app: AgentApp, title: String, command: String, source: String): Boolean {
+    val risky = isDestructive(command)
+    if (!risky && app.generator.prefs.getBoolean("allowCommands", false)) return true
+    return app.approvals.ask(
+        title, command, "Shell", source,
+        onAlways = if (risky) null else ({ app.setBoolPref("allowCommands", true) }),
+    )
 }
 
 private val callBlock = Regex("(?s)(?:```(?:json|tool_call)?|<tool_call>)\\s*(\\{.*?\\})\\s*(?:```|</tool_call>)")

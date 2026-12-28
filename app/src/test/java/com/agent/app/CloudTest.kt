@@ -116,4 +116,40 @@ class CloudTest {
         assertFalse(isCloudAccountId("abc/../x"))
         assertThrows(IllegalStateException::class.java) { CloudAi({ "bad" }, { "t" }).test() }
     }
+
+    @Test fun usedUpQuotaIsNotRetried() {
+        val body = """{"errors":[{"message":"AiError: you have used up your daily free allocation of 10,000 neurons"}]}"""
+        Fake(listOf(429 to body, 429 to body)).use { server ->
+            val ai = CloudAi({ account }, { "test-token" }, server.url, retryDelayMs = 1)
+            val error = assertThrows(CloudHttpException::class.java) { ai.generate(request(), ToolRun(), { false }, {}) {} }
+            assertTrue(error.quotaOver)
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test fun busyModelFallsBackToAnother() {
+        val busy = 429 to """{"errors":[{"message":"Capacity temporarily exceeded, please try again."}]}"""
+        val ok = 200 to sse("""{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}""")
+        Fake(listOf(busy, busy, busy, ok)).use { server ->
+            val ai = CloudAi({ account }, { "test-token" }, server.url, retryDelayMs = 1)
+            val out = StringBuilder()
+            val label = ai.generate(request(), ToolRun(), { false }, {}) { out.append(it) }
+            assertEquals("hi", out.toString())
+            assertEquals("GLM 4.7 Flash", label)
+            assertEquals("@cf/zai-org/glm-4.7-flash", JSONObject(server.requests[3]).getString("model"))
+        }
+    }
+
+    @Test fun chosenModelGetsItsOwnThinkingParameter() {
+        val ok = 200 to sse("""{"choices":[{"delta":{"reasoning_content":"plan","content":"ok"},"finish_reason":"stop"}]}""")
+        Fake(listOf(ok)).use { server ->
+            val ai = CloudAi({ account }, { "test-token" }, server.url, model = { freeModel("@cf/openai/gpt-oss-120b") })
+            var thought = ""
+            ai.generate(request(), ToolRun(), { false }, { thought += it }) {}
+            val sent = JSONObject(server.requests[0])
+            assertEquals("plan", thought)
+            assertEquals("@cf/openai/gpt-oss-120b", sent.getString("model"))
+            assertEquals("low", sent.getString("reasoning_effort"))
+        }
+    }
 }

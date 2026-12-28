@@ -298,12 +298,7 @@ object WorkerTools {
                 ShellExecutor.validateCommand(cmd)
                 if (!ShellExecutor.isReadOnly(cmd)) {
                     check(
-                        approvals.ask(
-                            "Shell command chalayein?",
-                            "Directory: ${workspace.root.name}\n\n$ $cmd",
-                            category = "Shell Execution",
-                            source = "Terminal",
-                        )
+                        allowCommand(app, "Shell command chalayein?", cmd, "Terminal")
                     ) { "User ne shell command mana kar diya" }
                 }
                 val timeout = a.optString("timeout_sec").toIntOrNull() ?: 15
@@ -352,12 +347,7 @@ object WorkerTools {
                 if (cmd.isNotEmpty()) {
                     ShellExecutor.validateCommand(cmd)
                     check(
-                        approvals.ask(
-                            "Test command chalayein?",
-                            "$ $cmd",
-                            category = "Testing",
-                            source = "Test Runner",
-                        )
+                        allowCommand(app, "Test command chalayein?", cmd, "Test Runner")
                     ) { "User ne test run mana kar diya" }
                     ShellExecutor.execute(cmd, workspace.root, 30).toJson().toString()
                 } else {

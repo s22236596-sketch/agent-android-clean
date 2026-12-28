@@ -17,7 +17,48 @@ class ToolRun(
     var tokens: JSONObject? = null
     /** Length of the answer text right now, so each tool card is shown where it happened. */
     var textOffset: (() -> Int)? = null
-    val hasEvents: Boolean get() = synchronized(this) { events.isNotEmpty() }
+    /** Same length, without ending the model turn (used while the model is still thinking). */
+    var position: (() -> Int)? = null
+    private var thought: JSONObject? = null
+    private var thoughtShown = 0L
+    val hasEvents: Boolean get() = synchronized(this) { events.any { it.optString("name") != THOUGHT } }
+
+    /** Adds reasoning text to the current thought, or opens a new one where the answer stands now. */
+    fun addThought(text: String) {
+        if (text.isEmpty()) return
+        val at = position?.invoke()
+        var notify = false
+        synchronized(this) {
+            val t: JSONObject = thought ?: run {
+                if (text.isBlank()) return
+                val fresh = JSONObject()
+                fresh.put("name", THOUGHT).put("kind", "thought").put("state", "running")
+                    .put("startedAt", System.currentTimeMillis()).put("text", "")
+                if (at != null) fresh.put("at", at)
+                events.add(fresh)
+                thought = fresh
+                notify = true
+                fresh
+            }
+            t.put("text", (t.optString("text") + text).takeLast(6000))
+            phase = "Thinking…"
+            val now = System.currentTimeMillis()
+            if (now - thoughtShown > 150) {
+                thoughtShown = now
+                notify = true
+            }
+        }
+        if (notify) onChange()
+    }
+
+    /** An answer or a tool follows, so the current thought is complete. */
+    fun endThought() {
+        synchronized(this) {
+            val t = thought ?: return
+            thought = null
+            t.put("state", "done").put("ms", (System.currentTimeMillis() - t.optLong("startedAt")).coerceAtLeast(0L))
+        }
+    }
 
     fun setThinking(active: Boolean, notify: Boolean = true) {
         val changed = synchronized(this) {
@@ -40,6 +81,7 @@ class ToolRun(
     }
 
     fun start(name: String, args: String, extra: Map<String, Any?> = emptyMap()): JSONObject {
+        endThought()
         val at = textOffset?.invoke()
         val e = JSONObject()
             .put("name", name)
@@ -49,11 +91,18 @@ class ToolRun(
             .put("startedAt", System.currentTimeMillis())
         extra.forEach { (k, v) -> if (v != null) e.put(k, v) }
         if (at != null) e.put("at", at)
+        if (name == "create_file" || name == "write_file" || name == "edit_file" || name == "read_workspace_file") {
+            val path = runCatching { JSONObject(args).optString("path") }.getOrNull()
+            if (!path.isNullOrBlank()) e.put("filePath", path)
+        }
         if (isCommandTool(name)) {
             val command = runCatching { JSONObject(args).optString("command") }.getOrNull()
             if (!command.isNullOrBlank()) e.put("shellCommand", Diag.redact(command).take(4000))
         }
-        synchronized(this) { events.add(e) }
+        synchronized(this) {
+            events.add(e)
+            phase = toolStatus(name)
+        }
         onChange()
         return e
     }
@@ -70,6 +119,7 @@ class ToolRun(
             e.put("state", if (ok) "done" else "failed")
                 .put("detail", Diag.redact(detail).take(1400))
             extra.forEach { (k, v) -> if (v != null) e.put(k, v) }
+            phase = "Thinking…"
         }
         onChange()
     }

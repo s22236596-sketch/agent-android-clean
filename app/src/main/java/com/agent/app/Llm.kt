@@ -350,7 +350,7 @@ class Llm(private val context: Context) {
     )
 
     /** History is rebuilt from the database each turn, so chats can never leak into each other. */
-    suspend fun generate(request: Request, run: ToolRun, onThought: () -> Unit, onText: (String) -> Unit) =
+    suspend fun generate(request: Request, run: ToolRun, onThought: (String) -> Unit, onText: (String) -> Unit) =
         withContext(engineDispatcher) {
             engineLock.withLock {
                 if (gguf.alive) { gguf.generate(request, run, onThought, onText); return@withLock }
@@ -381,7 +381,7 @@ class Llm(private val context: Context) {
                     }
                     val extra: Map<String, Any> = mapOf("enable_thinking" to request.thinking)
                     conversation.sendMessageAsync(Contents.of(*parts.toTypedArray()), extraContext = extra).collect { chunk ->
-                        if (chunk.channels.isNotEmpty()) onThought()
+                        if (chunk.channels.isNotEmpty()) onThought(chunk.channels.values.joinToString(""))
                         onText(chunk.toString())
                     }
                     runCatching {

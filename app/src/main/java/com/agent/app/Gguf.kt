@@ -48,7 +48,7 @@ class Gguf(private val libDir: String, private val log: File) {
     private fun msg(role: String, text: String) = JSONObject().put("role", role).put("content", text)
     private fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
 
-    fun generate(r: Llm.Request, run: ToolRun, onThought: () -> Unit, onText: (String) -> Unit) {
+    fun generate(r: Llm.Request, run: ToolRun, onThought: (String) -> Unit, onText: (String) -> Unit) {
         stopped = false
         val messages = JSONArray().put(msg("system", r.system))
         r.history.forEach { messages.put(msg(if (it.role == "user") "user" else "assistant", it.text)) }
@@ -74,7 +74,7 @@ class Gguf(private val libDir: String, private val log: File) {
                         if (stopped) break
                         if (!line.startsWith("data: {")) continue
                         val d = JSONObject(line.substring(6)).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
-                        if (str(d, "reasoning_content").isNotEmpty()) onThought()
+                        str(d, "reasoning_content").let { if (it.isNotEmpty()) onThought(it) }
                         val piece = str(d, "content")
                         if (piece.isNotEmpty()) { text.append(piece); onText(piece) }
                         val a = d.optJSONArray("tool_calls") ?: continue

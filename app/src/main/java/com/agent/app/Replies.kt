@@ -22,7 +22,7 @@ private fun partialTail(s: CharSequence, markers: List<String>): Int {
 }
 
 /** Removes model-internal thought blocks from streamed text, even when a marker is split across pieces. */
-class ThoughtFilter(private val onThought: () -> Unit = {}, private val onText: (String) -> Unit) {
+class ThoughtFilter(private val onThought: (String) -> Unit = {}, private val onText: (String) -> Unit) {
     private val buffer = StringBuilder()
     private var closer: String? = null // non-null while inside a thought block
     private var wrote = false // visible text in the current model turn
@@ -56,12 +56,14 @@ class ThoughtFilter(private val onThought: () -> Unit = {}, private val onText: 
         while (buffer.isNotEmpty()) {
             val close = closer
             if (close != null) {
-                onThought()
                 val end = buffer.indexOf(close)
                 if (end < 0) {
-                    buffer.delete(0, buffer.length - partialTail(buffer, listOf(close)))
+                    val keep = partialTail(buffer, listOf(close))
+                    if (buffer.length > keep) onThought(buffer.substring(0, buffer.length - keep))
+                    buffer.delete(0, buffer.length - keep)
                     return
                 }
+                if (end > 0) onThought(buffer.substring(0, end))
                 buffer.delete(0, end + close.length)
                 closer = null
                 continue
@@ -165,7 +167,7 @@ fun timeline(text: String, tools: List<JSONObject>): List<Segment> {
     }
     for (tool in tools) {
         addText(tool.optInt("at").coerceIn(cursor, text.length))
-        if (isCommandTool(tool.optString("name"))) {
+        if (isCommandTool(tool.optString("name")) || tool.optString("name") == THOUGHT) {
             flush()
             out += Segment(tools = listOf(tool))
         } else group += tool
@@ -196,7 +198,7 @@ fun promisesAction(text: String): Boolean {
 /** What really ran in earlier turns, so the model neither repeats it nor believes its own promises. */
 fun actionLog(metas: List<String?>, limit: Int = 20): String = metas.flatMap { meta ->
     val tools = runCatching { JSONObject(meta ?: "{}").optJSONArray("tools") }.getOrNull()
-    (0 until (tools?.length() ?: 0)).mapNotNull { tools?.optJSONObject(it) }
+    (0 until (tools?.length() ?: 0)).mapNotNull { tools?.optJSONObject(it) }.filter { it.optString("name") != THOUGHT }
 }.takeLast(limit).joinToString("\n") { t ->
     val what = listOf("shellCommand", "filePath", "args").map { t.optString(it) }.firstOrNull { it.isNotBlank() }.orEmpty()
     "- ${t.optString("name")} ${what.replace('\n', ' ').take(100)} (${t.optString("state")})"
@@ -205,3 +207,49 @@ fun actionLog(metas: List<String?>, limit: Int = 20): String = metas.flatMap { m
 /** Keeps the start and end of a long earlier message, so one long answer cannot push out all history. */
 fun clipHistory(text: String, max: Int = 6000): String =
     if (text.length <= max) text else text.take(max * 2 / 3) + "\n…\n" + text.takeLast(max / 4)
+
+/** Event name for the model's reasoning; it is shown apart from tool activity. */
+const val THOUGHT = "thinking"
+
+/** What the agent is doing while a tool runs, for the live status line. */
+fun toolStatus(name: String): String = when {
+    isCommandTool(name) -> "Command chala raha hai…"
+    name == "create_file" || name == "write_file" -> "File bana raha hai…"
+    name == "edit_file" -> "File badal raha hai…"
+    name == "delete_workspace_file" -> "File hata raha hai…"
+    name == "read_file" || name == "read_workspace_file" || name == "list_workspace_files" -> "File padh raha hai…"
+    name == "package_zip" -> "ZIP bana raha hai…"
+    name.startsWith("zip_") -> "ZIP padh raha hai…"
+    name == "web_search" -> "Web pe search kar raha hai…"
+    name == "fetch_page" -> "Web page padh raha hai…"
+    name == "image_search" -> "Images dhoondh raha hai…"
+    name == "check_download" -> "Download link check kar raha hai…"
+    name.startsWith("github_") -> "GitHub dekh raha hai…"
+    name.startsWith("mcp_") -> "MCP tool chala raha hai…"
+    name.endsWith("_memory") -> "Memory dekh raha hai…"
+    name == "use_skill" -> "Skill load kar raha hai…"
+    name == "run_tests" -> "Test chala raha hai…"
+    name == "build_project" -> "Build kar raha hai…"
+    name == "check_environment" -> "Phone check kar raha hai…"
+    else -> "Tool chala raha hai…"
+}
+
+/** Shown while the model is still writing a tool call. */
+fun preparingStatus(name: String): String = when {
+    isCommandTool(name) -> "Command likh raha hai…"
+    name == "create_file" || name == "write_file" || name == "edit_file" -> "File ka code likh raha hai…"
+    else -> "Tool tayyar kar raha hai…"
+}
+
+/** Long command output keeps its start and its end, and says what was cut. */
+fun clipOutput(text: String, head: Int = 1200, tail: Int = 2500): String =
+    if (text.length <= head + tail + 100) text
+    else text.take(head) + "\n… [${text.length - head - tail} characters cut here; use head, tail or grep to see them] …\n" + text.takeLast(tail)
+
+private val RISKY = Regex(
+    "\\brm\\s+(-\\w*[rR]\\w*|--recursive)|\\bmkfs|\\bdd\\s+[^|;&]*of=|\\bgit\\s+push\\b[^;&|]*(--force|\\s-f\\b)" +
+        "|\\bgit\\s+reset\\s+--hard|\\bfind\\b[^;&|]*-delete",
+)
+
+/** Commands that destroy data: these are asked about even when commands are always allowed. */
+fun isDestructive(command: String) = RISKY.containsMatchIn(command)

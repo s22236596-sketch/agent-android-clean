@@ -116,7 +116,7 @@ fun ChatScreen(app: AgentApp, chatId: String, open: (String) -> Unit, go: (Scree
             subtitle = {
                 val label = when {
                     free && activeChats.isNotEmpty() && livePhase != null -> livePhase!!
-                    free && app.freeReady -> "$FREE_LABEL • $FREE_MODEL_LABEL • Online"
+                    free && app.freeReady -> "$FREE_LABEL • ${freeModel(app.freeModelId).label} • Online"
                     free -> "$FREE_LABEL • Key daalo"
                     llm.loading -> llm.phase ?: "Loading ${llm.model?.substringBefore('.') ?: "model"}…"
                     activeChats.isNotEmpty() && livePhase != null -> livePhase!!
@@ -315,7 +315,7 @@ fun AgentMenuScreen(app: AgentApp, open: (String) -> Unit, go: (Screen) -> Unit,
                 tint = Color(0xFFD0D0DA),
                 title = "Settings",
                 subtitle = when {
-                    app.useFree -> "$FREE_LABEL • $FREE_MODEL_LABEL"
+                    app.useFree -> "$FREE_LABEL • ${freeModel(app.freeModelId).label}"
                     llm.model != null -> "Model loaded • ${app.contextTokens / 1024}K ctx"
                     else -> "Models & permissions"
                 },
@@ -976,7 +976,8 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
         segments.forEachIndexed { s, segment ->
             if (segment.text == null) {
                 val first = segment.tools.first()
-                if (segment.tools.size == 1 && isCommandTool(first.optString("name"))) CommandCard(first, commands)
+                if (first.optString("name") == THOUGHT) ThinkingCard(first, streaming)
+                else if (segment.tools.size == 1 && isCommandTool(first.optString("name"))) CommandCard(first, commands)
                 else ExecutionTimelineCard(segment.tools, streaming && s == segments.lastIndex, animate, isThinking && s == segments.lastIndex)
             } else {
                 blocks[s].forEach { block ->
@@ -998,16 +999,16 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
             DeliverablesBar(deliverables) { msg -> app.postNotice(msg, NoticeKind.INFO) }
         }
 
+        val approval by app.approvals.pending.collectAsState()
+        val lastEvent = segments.lastOrNull()?.tools?.lastOrNull()
+        val thoughtLive = lastEvent?.optString("name") == THOUGHT && lastEvent.optString("state") == "running"
         val note = when (m.status) {
             Status.QUEUED -> "Queue mein hai…"
             Status.STREAMING -> when {
                 llm.loading -> llm.phase ?: "Model load ho raha hai…"
-                meta.optBoolean("thinking") -> "Soch raha hai…"
-                tools.any { it.optString("state") == "running" } -> null
-                phase != null && m.text.isEmpty() -> phase
-                m.text.isEmpty() -> "Soch raha hai…"
-                segments.lastOrNull()?.text == null -> "Aage ka kaam soch raha hai…"
-                else -> null
+                approval != null -> "Aapki permission ka intezar hai…"
+                thoughtLive -> null // the thinking card already shows it
+                else -> phase ?: "Thinking…"
             }
             Status.FAILED -> "Fail: ${m.error}"
             Status.CANCELLED -> "Roka gaya"
@@ -1016,13 +1017,16 @@ private fun MessageItem(app: AgentApp, m: Msg, llm: LlmState, animate: Boolean, 
         }
 
         AnimatedVisibility(
-            visible = note != null || (streaming && m.text.isEmpty() && tools.none { it.optString("state") == "running" }),
+            visible = note != null,
             enter = fadeIn(tween(180)) + slideInVertically { it / 3 },
             exit = fadeOut(tween(150)),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (m.status == Status.STREAMING || m.status == Status.QUEUED) {
-                    ThinkingWave(if (meta.optBoolean("thinking")) AccentAmber else AccentBlue)
+                    val label = note.orEmpty()
+                    val tint = if (label.startsWith("Thinking") || "permission" in label) AccentAmber else AccentBlue
+                    Icon(statusIcon(label), null, tint = tint, modifier = Modifier.size(14.dp))
+                    ThinkingWave(tint)
                 } else if (m.status == Status.FAILED) {
                     Icon(Icons.Default.Error, null, tint = AccentRed, modifier = Modifier.size(15.dp))
                 }
@@ -1124,4 +1128,16 @@ fun ProviderChips(app: AgentApp) {
             label = { Text(FREE_LABEL, fontSize = 12.sp) },
         )
     }
+}
+
+/** One icon per kind of live status. */
+private fun statusIcon(note: String) = when {
+    "permission" in note -> Icons.Default.Shield
+    note.startsWith("Thinking") -> Icons.Default.Psychology
+    "Command" in note -> Icons.Default.Terminal
+    "search" in note || "Web " in note || "Images" in note || "link" in note -> Icons.Default.Language
+    "File" in note || "ZIP" in note -> Icons.Default.Description
+    "connect" in note || "busy" in note || "load" in note -> Icons.Default.Cloud
+    "likh" in note -> Icons.Default.Edit
+    else -> Icons.Default.AutoAwesome
 }

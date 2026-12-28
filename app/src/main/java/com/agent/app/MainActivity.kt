@@ -174,7 +174,10 @@ private fun Root(app: AgentApp) {
     }
 
     approval?.let { request ->
-        ApprovalDialogCard(request) { allow -> app.approvals.resolve(allow) }
+        ApprovalDialogCard(
+            request,
+            onAlways = if (request.onAlways != null) ({ app.approvals.resolve(true, always = true) }) else null,
+        ) { allow -> app.approvals.resolve(allow) }
     }
 }
 

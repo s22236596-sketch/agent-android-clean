@@ -47,6 +47,11 @@ class AgentApp : Application() {
     var provider by mutableStateOf(PROVIDER_LOCAL)
     /** True when an account id and token are both saved for Free AI. */
     var freeReady by mutableStateOf(false)
+    var freeModelId by mutableStateOf(FREE_MODEL)
+    /** Commands run without asking (destructive ones still ask). */
+    var allowCommands by mutableStateOf(false)
+    /** Estimated Cloudflare neurons this app used today. */
+    var neuronsUsed by mutableIntStateOf(0)
     var fontScale by mutableFloatStateOf(1f)
     var lineSpacing by mutableFloatStateOf(1.35f)
 
@@ -82,6 +87,9 @@ class AgentApp : Application() {
         selectedModel = prefs.getString("model", null)
         provider = prefs.getString("provider", null) ?: PROVIDER_LOCAL
         freeReady = cloud.configured()
+        freeModelId = freeModel(prefs.getString("freeModel", null)).id
+        allowCommands = prefs.getBoolean("allowCommands", false)
+        neuronsUsed = if (prefs.getLong("neuronDay", 0L) == quotaDay()) prefs.getInt("neurons", 0) else 0
         fontScale = prefs.getFloat("fontScale", 1f)
         lineSpacing = prefs.getFloat("lineSpacing", 1.35f)
         Appearance.scale = fontScale
@@ -108,6 +116,19 @@ class AgentApp : Application() {
             if (name == null) remove("model") else putString("model", name)
         }.apply()
         syncPrefs()
+    }
+
+    fun setFreeModel(id: String) {
+        generator.prefs.edit().putString("freeModel", id).apply()
+        syncPrefs()
+    }
+
+    @Synchronized
+    fun addNeurons(count: Int) {
+        val prefs = generator.prefs
+        val before = if (prefs.getLong("neuronDay", 0L) == quotaDay()) prefs.getInt("neurons", 0) else 0
+        prefs.edit().putLong("neuronDay", quotaDay()).putInt("neurons", before + count).apply()
+        neuronsUsed = before + count
     }
 
     val useFree get() = provider == PROVIDER_FREE
@@ -158,6 +179,8 @@ class AgentApp : Application() {
         cloud = CloudAi(
             accountId = { getSharedPreferences("settings", MODE_PRIVATE).getString("cfAccount", null) },
             token = { secrets.get("cloudflare") },
+            model = { freeModel(getSharedPreferences("settings", MODE_PRIVATE).getString("freeModel", null)) },
+            onUsage = { model, input, output -> addNeurons(neurons(model, input, output)) },
         )
         mcp = McpManager(this, secrets, approvals)
         generator = Generator(this)

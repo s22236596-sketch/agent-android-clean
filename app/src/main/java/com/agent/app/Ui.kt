@@ -526,6 +526,9 @@ private fun toolActionLabel(name: String, state: String, argsJson: String): Stri
     }
 }
 
+/** File tools are labelled by their path: the saved arguments are cut short and may not parse. */
+private fun labelArg(t: JSONObject): String = t.optString("filePath").ifBlank { t.optString("args") }
+
 private fun compactArgs(raw: String): String {
     val clean = raw.trim()
     if (!clean.startsWith("{")) return clean.take(60)
@@ -639,8 +642,8 @@ fun ExecutionTimelineCard(
                 }
 
                 val headline = when {
-                    runningTool != null -> toolActionLabel(leadName, "running", lead.optString("args"))
-                    tools.size == 1 -> toolActionLabel(leadName, leadState, lead.optString("args"))
+                    runningTool != null -> toolActionLabel(leadName, "running", labelArg(lead))
+                    tools.size == 1 -> toolActionLabel(leadName, leadState, labelArg(lead))
                     else -> "${tools.size} steps completed" + if (hasFailure) " (with error)" else ""
                 }
                 Text(
@@ -652,7 +655,7 @@ fun ExecutionTimelineCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                val argPreview = compactArgs(lead.optString("args"))
+                val argPreview = compactArgs(labelArg(lead))
                 if (!expanded && argPreview.isNotBlank() && (runningTool != null || tools.size == 1)) {
                     Text(argPreview, fontSize = 11.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 115.dp))
                 }
@@ -709,7 +712,7 @@ fun ExecutionTimelineCard(
                                     Icon(toolIcon(name, kind), null, tint = if (st == "running") AccentBlue else Dim, modifier = Modifier.size(13.dp))
                                 }
                                 Text(
-                                    toolActionLabel(name, st, t.optString("args")),
+                                    toolActionLabel(name, st, labelArg(t)),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = if (st == "failed") AccentRed else Color(0xFFE4E4EA),
@@ -745,8 +748,8 @@ fun ExecutionTimelineCard(
                                     Text("$ $cmd", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = AccentGreen.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             } else {
-                                val arg = compactArgs(t.optString("args"))
-                                if (arg.isNotBlank() && arg !in toolActionLabel(name, st, t.optString("args"))) {
+                                val arg = compactArgs(labelArg(t))
+                                if (arg.isNotBlank() && arg !in toolActionLabel(name, st, labelArg(t))) {
                                     Text(arg, fontSize = 10.sp, color = Dim, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -788,6 +791,38 @@ fun ExecutionTimelineCard(
     }
 }
 
+/** The model's reasoning, kept apart from the answer. Tap to open or close. */
+@Composable
+fun ThinkingCard(t: JSONObject, streaming: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    val running = streaming && t.optString("state") == "running"
+    val text = t.optString("text").trim()
+    val seconds = t.optLong("ms") / 1000
+    Surface(
+        color = Color(0xFF1C1A16),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.clickable { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Psychology, null, tint = AccentAmber, modifier = Modifier.size(15.dp))
+                Text(
+                    if (running) "Thinking…" else if (seconds >= 1) "Thought for ${seconds}s" else "Thought",
+                    fontSize = 12.sp, fontWeight = FontWeight.Medium, color = AccentAmber, modifier = Modifier.weight(1f),
+                )
+                if (running) ThinkingWave(AccentAmber)
+                Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Dim, modifier = Modifier.size(16.dp))
+            }
+            if (open) SelectionContainer { Text(text, fontSize = 12.sp, lineHeight = 17.sp, color = Dim) }
+            else if (running) Text(text.takeLast(160), fontSize = 12.sp, color = Dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 /** One command, shown where it ran, with its output. Tap the title for the full terminal. */
 @Composable
 fun CommandCard(t: JSONObject, history: List<JSONObject>) {
@@ -799,7 +834,8 @@ fun CommandCard(t: JSONObject, history: List<JSONObject>) {
     val failed = state == "failed"
     val exit = t.optInt("exitCode", if (failed) 1 else 0)
     val command = t.optString("shellCommand").ifBlank { compactArgs(t.optString("args")) }
-    val output = t.optString("shellOutput").ifBlank { if (running) "" else t.optString("detail") }.trim()
+    // A command that printed nothing shows as that, not as the raw "exit 0" reply.
+    val output = (if (t.has("shellOutput")) t.optString("shellOutput") else if (running) "" else t.optString("detail")).trim()
     val lines = output.lines()
     val mono = FontFamily.Monospace
 
@@ -1149,7 +1185,7 @@ fun NoticeHost(app: AgentApp, notice: AppNotice?) {
 
 /** Rich animated permission / approval dialog for MCP & GitHub write actions. */
 @Composable
-fun ApprovalDialogCard(approval: Approval, onAnswer: (Boolean) -> Unit) {
+fun ApprovalDialogCard(approval: Approval, onAlways: (() -> Unit)? = null, onAnswer: (Boolean) -> Unit) {
     Dialog(onDismissRequest = { onAnswer(false) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             color = Color(0xFF232328),
@@ -1192,6 +1228,11 @@ fun ApprovalDialogCard(approval: Approval, onAnswer: (Boolean) -> Unit) {
                         colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = Color(0xFF111815)),
                     ) {
                         Text("Allow", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (onAlways != null) {
+                    TextButton(onClick = onAlways, modifier = Modifier.fillMaxWidth()) {
+                        Text("Hamesha allow karo (dobara mat poocho)", color = AccentGreen, fontSize = 13.sp)
                     }
                 }
             }
